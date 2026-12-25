@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
-import type { Phone3DAnimator } from '../lib/phone3d';
-import type { Quaternion } from '../lib/protocol';
+import type { Phone3DAnimator } from '../services/phone3d';
+import type { Quaternion } from '../core/protocol';
 
 interface PhoneBox3DProps {
   animator: Phone3DAnimator;

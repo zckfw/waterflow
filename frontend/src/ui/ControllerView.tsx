@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ControllerUiState } from '../lib/controllerTransport';
-import { ControllerTransport } from '../lib/controllerTransport';
+import type { ControllerUiState } from '../services/controllerSession';
+import { ControllerTransport } from '../services/controllerSession';
 
 let sharedController: ControllerTransport | null = null;
 let sharedCtrlDisposeTimer: number | null = null;

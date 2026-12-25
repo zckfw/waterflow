@@ -2,25 +2,23 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::time::Duration;
 
+use crate::domain::protocol::{
+    ClientMessage, InternalInitRoomRequest, InternalRenewRoomRequest, QueueEnqueueResponse,
+    QueueRoomRequest, RoomInternalNotice, RoomNoticeAck, RouteMode, ServerMessage, MAX_ICE_BYTES,
+    MAX_SDP_BYTES, MAX_TEXT_MESSAGE_BYTES,
+};
 use worker::{
     durable_object, wasm_bindgen, DurableObject, Env, Method, Request, Response, Result, State,
     WebSocket, WebSocketIncomingMessage, WebSocketPair, WebSocketRequestResponsePair,
 };
 
-use crate::platform::{
-    env_u64, error_json, generate_pair_code, generate_token, json_response, now_ms,
-    post_json_to_stub,
-};
-use crate::protocol::{
-    ClientMessage, InternalInitRoomRequest, InternalRenewRoomRequest, QueueEnqueueResponse,
-    QueueRoomRequest, RoomInternalNotice, RoomNoticeAck, RouteMode, ServerMessage, MAX_ICE_BYTES,
-    MAX_SDP_BYTES, MAX_TEXT_MESSAGE_BYTES,
-};
-use crate::room_logic::{
+use crate::domain::room::{
     PairDecisionResult, PeerRole, RateDecision, RoomError, RoomPhase, RoomState, TokenBucket,
-    WsAttachment, DEFAULT_CONFIRM_TTL_MS, DEFAULT_INVITE_TTL_MS, DEFAULT_WS_AUTH_TTL_MS,
-    ENDED_ROOM_TTL_MS, IDLE_ROOM_TTL_MS,
+    WsAttachment, DEFAULT_CONFIRM_TTL_MS, DEFAULT_WS_AUTH_TTL_MS, ENDED_ROOM_TTL_MS,
+    IDLE_ROOM_TTL_MS,
 };
+use crate::infra::env::{generate_pair_code, generate_token, now_ms, var_u64};
+use crate::infra::http::{error_json, json_response, post_json_to_stub};
 
 const STORAGE_ROOM_KEY: &str = "room_state_v1";
 const INTERNAL_QUEUE_URL_ENQUEUE: &str = "https://waterflow.internal/enqueue";
@@ -173,7 +171,7 @@ impl DurableObject for RoomObject {
 
     async fn alarm(&self) -> Result<Response> {
         let now = now_ms();
-        let auth_ttl_ms = env_u64(&self.env, "WS_AUTH_TTL_MS", DEFAULT_WS_AUTH_TTL_MS);
+        let auth_ttl_ms = var_u64(&self.env, "WS_AUTH_TTL_MS", DEFAULT_WS_AUTH_TTL_MS);
 
         for ws in self.state.get_websockets() {
             if let Some(att) = self.read_attachment(&ws) {
@@ -399,9 +397,7 @@ impl RoomObject {
         };
 
         if !att.authenticated {
-            return self
-                .handle_initial_auth(ws, att, msg, &mut room, now)
-                .await;
+            return self.handle_initial_auth(ws, att, msg, &mut room, now).await;
         }
 
         match msg {
@@ -658,7 +654,7 @@ impl RoomObject {
         room: &mut RoomState,
         now: u64,
     ) -> Result<()> {
-        let auth_ttl_ms = env_u64(&self.env, "WS_AUTH_TTL_MS", DEFAULT_WS_AUTH_TTL_MS);
+        let auth_ttl_ms = var_u64(&self.env, "WS_AUTH_TTL_MS", DEFAULT_WS_AUTH_TTL_MS);
         if now > att.connected_at_ms.saturating_add(auth_ttl_ms) {
             self.send_ws(
                 ws,
@@ -723,7 +719,7 @@ impl RoomObject {
 
             ClientMessage::AuthController { invite_secret } => {
                 let confirm_ttl_ms =
-                    env_u64(&self.env, "PAIR_CONFIRM_TTL_MS", DEFAULT_CONFIRM_TTL_MS);
+                    var_u64(&self.env, "PAIR_CONFIRM_TTL_MS", DEFAULT_CONFIRM_TTL_MS);
                 let pair_code = generate_pair_code()?;
                 let controller_secret = generate_token(24)?;
 
@@ -914,9 +910,7 @@ impl RoomObject {
                             },
                         );
                     }
-                } else if room.phase == RoomPhase::Paired
-                    && (code == 1000 || room.relay_queued)
-                {
+                } else if room.phase == RoomPhase::Paired && (code == 1000 || room.relay_queued) {
                     let (host_conn, _, had_relay) = room.end_session(now);
                     self.save_room(&room).await?;
                     if had_relay {
@@ -960,7 +954,10 @@ impl RoomObject {
                     .active_controller_conn
                     .as_deref()
                     .is_some_and(|id| self.is_conn_open(id));
-                if room.phase != RoomPhase::Paired || !room.relay_queued || !host_online || !ctrl_online
+                if room.phase != RoomPhase::Paired
+                    || !room.relay_queued
+                    || !host_online
+                    || !ctrl_online
                 {
                     room.relay_queued = false;
                     self.save_room(&room).await?;
@@ -1066,7 +1063,7 @@ impl RoomObject {
     }
 
     async fn reschedule_alarm(&self, room: &RoomState, now: u64) -> Result<()> {
-        let auth_ttl_ms = env_u64(&self.env, "WS_AUTH_TTL_MS", DEFAULT_WS_AUTH_TTL_MS);
+        let auth_ttl_ms = var_u64(&self.env, "WS_AUTH_TTL_MS", DEFAULT_WS_AUTH_TTL_MS);
         let mut pending_deadlines = Vec::new();
         for ws in self.state.get_websockets() {
             if let Some(att) = self.read_attachment(&ws) {
@@ -1144,8 +1141,8 @@ impl RoomObject {
     }
 
     fn new_socket_runtime(&self, now: u64) -> SocketRuntime {
-        let pose_hz = env_u64(&self.env, "RELAY_POSE_RATE_HZ", 20) as f64;
-        let pose_burst = env_u64(&self.env, "RELAY_POSE_BURST", 15) as f64;
+        let pose_hz = var_u64(&self.env, "RELAY_POSE_RATE_HZ", 20) as f64;
+        let pose_burst = var_u64(&self.env, "RELAY_POSE_BURST", 15) as f64;
         SocketRuntime {
             control_bucket: TokenBucket::new(15.0, 30.0, 12, now),
             // Allow modest burst tolerance above steady 20 Hz for mobile jitter.
@@ -1176,8 +1173,4 @@ impl RoomObject {
             rt.last_seq = None;
         }
     }
-}
-
-pub fn default_invite_ttl_ms(env: &Env) -> u64 {
-    env_u64(env, "INVITE_TTL_MS", DEFAULT_INVITE_TTL_MS)
 }

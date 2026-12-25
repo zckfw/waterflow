@@ -1,5 +1,5 @@
-import type { Quaternion, RouteMode, ServerMessage } from './protocol';
-import { isValidToken, parseServerMessage } from './protocol';
+import type { Quaternion, RouteMode, ServerMessage } from '../core/protocol';
+import { isValidToken, parseServerMessage } from '../core/protocol';
 import type { SensorStatus } from './sensors';
 import { OrientationSensor } from './sensors';
 import {
@@ -13,7 +13,7 @@ import {
   backoffDelayMs,
   buildWsUrl,
   sendControlJson,
-} from './transportShared';
+} from './transport';
 
 export interface ParsedInvite {
   roomId: string;

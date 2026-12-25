@@ -1,6 +1,5 @@
 use serde::{Deserialize, Serialize};
-
-use crate::protocol::{constant_time_eq, PoseError, PosePacket, RouteMode};
+use crate::domain::protocol::{constant_time_eq, PoseError, PosePacket, RouteMode};
 
 pub const DEFAULT_INVITE_TTL_MS: u64 = 120_000;
 pub const DEFAULT_CONFIRM_TTL_MS: u64 = 45_000;

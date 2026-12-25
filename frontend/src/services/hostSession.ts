@@ -4,8 +4,8 @@ import type {
   RenewInviteResponse,
   RouteMode,
   ServerMessage,
-} from './protocol';
-import { decodePosePacket, parseServerMessage } from './protocol';
+} from '../core/protocol';
+import { decodePosePacket, parseServerMessage } from '../core/protocol';
 import {
   DC_SILENCE_CHECK_MS,
   DIRECT_FALLBACK_TIMEOUT_MS,
@@ -17,7 +17,7 @@ import {
   buildWsUrl,
   parseRetryAfterSeconds,
   sendControlJson,
-} from './transportShared';
+} from './transport';
 
 export type HostUiState =
   | { kind: 'loading' }

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { HostUiState } from '../lib/hostTransport';
-import { HostTransport } from '../lib/hostTransport';
-import { Phone3DAnimator } from '../lib/phone3d';
-import type { Quaternion } from '../lib/protocol';
-import { IDENTITY_QUAT } from '../lib/quaternion';
+import type { HostUiState } from '../services/hostSession';
+import { HostTransport } from '../services/hostSession';
+import { Phone3DAnimator } from '../services/phone3d';
+import type { Quaternion } from '../core/protocol';
+import { IDENTITY_QUAT } from '../core/quaternion';
 import { PhoneBox3D } from './PhoneBox3D';
 import { QrCodeSvg } from './QrCodeSvg';
 

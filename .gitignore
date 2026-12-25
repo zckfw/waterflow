@@ -4,11 +4,12 @@
 # Rust & Worker build outputs
 /target/
 /build/
+backend/build/
 
 # Frontend dependencies & build outputs
 node_modules/
-web/node_modules/
-web/dist/
+frontend/node_modules/
+frontend/dist/
 
 # Wrangler & local state / caches
 .wrangler/

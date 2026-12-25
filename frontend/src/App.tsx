@@ -1,5 +1,5 @@
-import { ComputerView } from './components/ComputerView';
-import { ControllerView } from './components/ControllerView';
+import { ComputerView } from './ui/ComputerView';
+import { ControllerView } from './ui/ControllerView';
 
 function isControllerRoute(pathname: string): boolean {
   return pathname === '/c' || pathname === '/c/' || pathname === '/control';

@@ -1,5 +1,5 @@
-import type { ClientMessage, Quaternion, RouteMode } from './protocol';
-import { encodePosePacket } from './protocol';
+import type { ClientMessage, Quaternion, RouteMode } from '../core/protocol';
+import { encodePosePacket } from '../core/protocol';
 
 export const RTC_CONFIG: RTCConfiguration = {
   iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],

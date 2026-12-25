@@ -6,17 +6,17 @@ Site único em `waterflow` onde um iPhone controla a orientação relativa de um
 
 ## Arquitetura
 
-- **Frontend (`web/`)**: React + Vite + TypeScript estrito.
-  - React gerencia apenas telas e estados discretos (`awaiting_pair`, `confirming_pair`, `paired_waiting_pose`, `active`, `invite_expired`, `session_ended`, `unavailable`).
-  - Módulos isolados fora dos componentes: geração local de QR em SVG (`qr.ts`), captura e calibração de sensores (`sensors.ts`, `quaternion.ts`), transporte WebRTC/WSS com fallback e controle de congestionamento (`transport.ts`), protocolo binário/JSON (`protocol.ts`), e cena CSS 3D por `ref` em `requestAnimationFrame` com SLERP (`phone3d.ts`).
-- **Backend (Rust + `workers-rs`)**:
-  - Núcleo puro independente de Wasm: `protocol.rs`, `room_logic.rs`, `queue_logic.rs`, sem `unwrap()`/`expect()` em erros externos.
-  - Adaptadores Wasm para Cloudflare Workers (`worker` `0.10.0`, `worker-build --release`, `cdylib` -> `build/worker/shim.mjs`):
-    - Entrypoint HTTP/WS reservando `/api/*` (inclusive `/api/ws`), aplicando `ratelimits` antes de acionar Durable Objects e devolvendo `Cache-Control: no-store`.
-    - `RoomObject` (um Durable Object por sala, SQLite `new_sqlite_classes`, WebSocket Hibernation API com anexos persistidos e alarmes de expiração).
-    - `RelayQueueObject` (coordenador singleton exclusivo de vagas de retransmissão WSS, SQLite `new_sqlite_classes`, fila FIFO condicional com até 5 retransmissões simultâneas e 20 salas em espera).
+- **Frontend (`frontend/`)**: React + Vite + TypeScript estrito, organizado em camadas:
+  - `src/core/`: protocolo binário/JSON (`protocol.ts`), matemática de quaternions (`quaternion.ts`) e geração local de QR em SVG (`qr.ts`).
+  - `src/services/`: captura e calibração de sensores (`sensors.ts`), cena CSS 3D por `ref` em `requestAnimationFrame` com SLERP (`phone3d.ts`), transporte WebRTC/WSS com fallback e controle de congestionamento (`transport.ts`, `hostSession.ts`, `controllerSession.ts`).
+  - `src/ui/`: telas e componentes discretos em React (`ComputerView.tsx`, `ControllerView.tsx`, `PhoneBox3D.tsx`, `QrCodeSvg.tsx`).
+- **Backend (`backend/`)**: Rust + `workers-rs` (`0.10.0`, `worker-build --release backend` -> `backend/build/index.js`) em arquitetura em camadas:
+  - `src/domain/`: núcleo puro independente de Wasm (`protocol.rs`, `room.rs`, `queue.rs`), sem `unwrap()`/`expect()` em erros externos.
+  - `src/infra/`: adaptadores Cloudflare Workers/Wasm (`env.rs`, `http.rs`, `room_do.rs` com `RoomObject` e `queue_do.rs` com `RelayQueueObject`, ambos SQLite `new_sqlite_classes` com WebSocket Hibernation API e alarmes).
+  - `src/handlers.rs`: rotas HTTP/WS de `/api/*` (inclusive `/api/ws`), validação de `Origin`, `ratelimits` antes dos Durable Objects e `Cache-Control: no-store`.
+  - `src/lib.rs`: entrypoint mínimo `#[event(fetch)]`, exportação das classes Durable Object e os 3 testes nativos de backend.
 - **Static Assets + Mesma Origem**:
-  - `wrangler.jsonc` serve `web/dist` com `run_worker_first: ["/api/*"]`, `not_found_handling: "single-page-application"`, cabeçalhos restritivos via `web/public/_headers` (CSP estrita, `Permissions-Policy` bloqueando câmera/microfone/localização, `Referrer-Policy: no-referrer`).
+  - `wrangler.jsonc` serve `frontend/dist` com `run_worker_first: ["/api/*"]`, `not_found_handling: "single-page-application"`, cabeçalhos restritivos via `frontend/public/_headers` (CSP estrita, `Permissions-Policy` bloqueando câmera/microfone/localização, `Referrer-Policy: no-referrer`).
 
 ## Segurança, limites e privacidade
 

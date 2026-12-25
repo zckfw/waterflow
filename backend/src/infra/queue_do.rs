@@ -1,18 +1,19 @@
 use std::time::Duration;
 
+use crate::domain::protocol::{
+    QueueEnqueueResponse, QueueRoomRequest, RoomInternalNotice, RoomNoticeAck,
+};
 use worker::{
     durable_object, wasm_bindgen, DurableObject, Env, Method, Request, Response, Result, State,
 };
 
-use crate::platform::{env_u64, env_usize, error_json, json_response, now_ms, post_json_to_stub};
-use crate::protocol::{
-    QueueEnqueueResponse, QueueRoomRequest, RoomInternalNotice, RoomNoticeAck,
-};
-use crate::queue_logic::{
+use crate::domain::queue::{
     EnqueueOutcome, PositionUpdate, PromotedGrant, QueueConfig, RelayQueueState,
     DEFAULT_MAX_ACTIVE_RELAYS, DEFAULT_MAX_GRANT_TTL_MS, DEFAULT_MAX_WAITING_ROOMS,
     DEFAULT_RELAY_TURN_LIMIT_MS, DEFAULT_RELAY_TURN_WARN_MS,
 };
+use crate::infra::env::{now_ms, var_u64, var_usize};
+use crate::infra::http::{error_json, json_response, post_json_to_stub};
 
 const STORAGE_QUEUE_KEY: &str = "relay_queue_v1";
 const INTERNAL_ROOM_NOTICE_URL: &str = "https://waterflow.internal/internal/notice";
@@ -135,14 +136,14 @@ impl DurableObject for RelayQueueObject {
 impl RelayQueueObject {
     fn queue_config(&self) -> QueueConfig {
         QueueConfig {
-            max_active: env_usize(&self.env, "MAX_ACTIVE_RELAYS", DEFAULT_MAX_ACTIVE_RELAYS),
-            max_waiting: env_usize(&self.env, "MAX_WAITING_ROOMS", DEFAULT_MAX_WAITING_ROOMS),
-            turn_limit_ms: env_u64(
+            max_active: var_usize(&self.env, "MAX_ACTIVE_RELAYS", DEFAULT_MAX_ACTIVE_RELAYS),
+            max_waiting: var_usize(&self.env, "MAX_WAITING_ROOMS", DEFAULT_MAX_WAITING_ROOMS),
+            turn_limit_ms: var_u64(
                 &self.env,
                 "RELAY_TURN_LIMIT_MS",
                 DEFAULT_RELAY_TURN_LIMIT_MS,
             ),
-            turn_warn_lead_ms: env_u64(
+            turn_warn_lead_ms: var_u64(
                 &self.env,
                 "RELAY_TURN_WARN_MS",
                 DEFAULT_RELAY_TURN_WARN_MS,

@@ -1,56 +1,6 @@
 use serde::Serialize;
-use worker::wasm_bindgen::{JsCast, JsValue};
-use worker::{js_sys, Date, Env, Headers, Method, Request, RequestInit, Response, Result, Stub};
-
-use crate::protocol::{base64url_encode, format_pair_code};
-
-pub fn now_ms() -> u64 {
-    Date::now().as_millis()
-}
-
-pub fn fill_random_bytes(dest: &mut [u8]) -> Result<()> {
-    let global = js_sys::global();
-    let crypto = js_sys::Reflect::get(&global, &JsValue::from_str("crypto"))
-        .map_err(|_| worker::Error::RustError("platform crypto unavailable".to_string()))?;
-    let get_random_values = js_sys::Reflect::get(&crypto, &JsValue::from_str("getRandomValues"))
-        .map_err(|_| worker::Error::RustError("getRandomValues unavailable".to_string()))?;
-    let func: js_sys::Function = get_random_values
-        .dyn_into()
-        .map_err(|_| worker::Error::RustError("getRandomValues not callable".to_string()))?;
-    let buf = js_sys::Uint8Array::new_with_length(dest.len() as u32);
-    func.call1(&crypto, &buf)
-        .map_err(|_| worker::Error::RustError("getRandomValues call failed".to_string()))?;
-    buf.copy_to(dest);
-    Ok(())
-}
-
-pub fn generate_token(num_bytes: usize) -> Result<String> {
-    let mut bytes = vec![0u8; num_bytes];
-    fill_random_bytes(&mut bytes)?;
-    Ok(base64url_encode(&bytes))
-}
-
-pub fn generate_pair_code() -> Result<String> {
-    let mut bytes = [0u8; 4];
-    fill_random_bytes(&mut bytes)?;
-    Ok(format_pair_code(&bytes))
-}
-
-pub fn env_u64(env: &Env, name: &str, default_val: u64) -> u64 {
-    env.var(name)
-        .ok()
-        .and_then(|v| v.to_string().parse::<u64>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(default_val)
-}
-
-pub fn env_usize(env: &Env, name: &str, default_val: usize) -> usize {
-    env.var(name)
-        .ok()
-        .and_then(|v| v.to_string().parse::<usize>().ok())
-        .filter(|&n| n > 0)
-        .unwrap_or(default_val)
-}
+use worker::wasm_bindgen::JsValue;
+use worker::{Headers, Method, Request, RequestInit, Response, Result, Stub, Url};
 
 pub fn apply_api_headers(resp: Response) -> Result<Response> {
     let headers = Headers::new();
@@ -107,4 +57,20 @@ pub async fn post_json_to_stub<T: Serialize>(
         .with_body(Some(JsValue::from_str(&payload)));
     let req = Request::new_with_init(url, &init)?;
     stub.fetch_with_request(req).await
+}
+
+pub fn has_exact_origin(req: &Request, url: &Url) -> bool {
+    let Some(origin) = req.headers().get("Origin").ok().flatten() else {
+        return false;
+    };
+    origin == url.origin().ascii_serialization()
+}
+
+pub fn client_ip_key(req: &Request) -> String {
+    req.headers()
+        .get("CF-Connecting-IP")
+        .ok()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "local".to_string())
 }

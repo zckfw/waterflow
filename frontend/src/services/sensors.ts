@@ -1,11 +1,11 @@
-import type { Quaternion } from './protocol';
+import type { Quaternion } from '../core/protocol';
 import {
   IDENTITY_QUAT,
   computeRelativeQuaternion,
   conjugateQuaternion,
   readScreenAngle,
   toCorrectedWorldQuaternion,
-} from './quaternion';
+} from '../core/quaternion';
 
 interface DeviceOrientationConstructorWithPermission {
   requestPermission?: () => Promise<'granted' | 'denied'>;

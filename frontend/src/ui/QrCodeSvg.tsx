@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { buildLocalQrSvg } from '../lib/qr';
+import { buildLocalQrSvg } from '../core/qr';
 
 interface QrCodeSvgProps {
   value: string;

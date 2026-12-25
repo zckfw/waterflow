@@ -113,12 +113,7 @@ pub struct TimerTickOutcome {
 }
 
 impl RelayQueueState {
-    pub fn enqueue(
-        &mut self,
-        room_id: String,
-        now_ms: u64,
-        cfg: &QueueConfig,
-    ) -> EnqueueOutcome {
+    pub fn enqueue(&mut self, room_id: String, now_ms: u64, cfg: &QueueConfig) -> EnqueueOutcome {
         if let Some(existing) = self.active.iter().find(|item| item.room_id == room_id) {
             return EnqueueOutcome::AlreadyGranted {
                 grant_id: existing.grant_id.clone(),

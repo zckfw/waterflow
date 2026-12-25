@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev:web": "vite --config web/vite.config.ts",
+    "dev:web": "vite --config frontend/vite.config.ts",
     "dev": "wrangler dev",
-    "typecheck": "tsc -p web/tsconfig.json --noEmit",
-    "build:web": "vite build --config web/vite.config.ts",
+    "typecheck": "tsc -p frontend/tsconfig.json --noEmit",
+    "build:web": "vite build --config frontend/vite.config.ts",
     "test:rust": "cargo test --locked",
     "dry-run": "wrangler deploy --dry-run",
     "check": "npm run typecheck && npm run build:web && npm run test:rust && npm run dry-run"
