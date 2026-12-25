@@ -7,7 +7,7 @@ Controle a orientação de um objeto 3D na tela do computador ou tablet usando o
 ## Como usar
 
 1. Abra [https://waterflow.zckfw.workers.dev](https://waterflow.zckfw.workers.dev) no computador ou tablet e leia o QR Code com o iPhone.
-2. No iPhone, toque em **Allow** para liberar os sensores de movimento e digite o código de 6 dígitos exibido nos campos do computador ou tablet.
+2. Digite no computador ou tablet o código de 6 dígitos exibido no iPhone e, em seguida, toque em **Allow** no iPhone para liberar os sensores de movimento.
 3. Incline o iPhone para controlar a orientação em tempo real; use **Recalibrate** para recentralizar ou **Disconnect** para encerrar.
 
 ## Documentação

@@ -120,10 +120,6 @@ export function ControllerView() {
     ctrlRef.current?.startWithInvite(invite);
   }, []);
 
-  const handleAllowPairing = useCallback(() => {
-    void ctrlRef.current?.allowPairingFromGesture();
-  }, []);
-
   const handleDeclinePairing = useCallback(() => {
     ctrlRef.current?.declinePairing();
   }, []);
@@ -239,41 +235,6 @@ export function ControllerView() {
         </section>
       ) : null}
 
-      {uiState.kind === 'pairing_request' ? (
-        <section className="apple-card apple-card-mobile" aria-live="polite">
-          <div className="card-header">
-            <h1 className="card-title">Motion Control Requested</h1>
-            <p className="card-body">
-              Your iPhone is being used to control the 3D model on your computer.
-            </p>
-          </div>
-
-          <div className="emblem-frame">
-            <img
-              src={motionEmblem}
-              alt=""
-              width="144"
-              height="144"
-              className="emblem-img"
-              decoding="async"
-            />
-          </div>
-
-          {uiState.notice ? (
-            <output className="card-feedback card-feedback-error">{uiState.notice}</output>
-          ) : null}
-
-          <div className="card-actions">
-            <button type="button" className="btn btn-secondary" onClick={handleDeclinePairing}>
-              Do Not Allow
-            </button>
-            <button type="button" className="btn btn-primary" onClick={handleAllowPairing}>
-              Allow
-            </button>
-          </div>
-        </section>
-      ) : null}
-
       {uiState.kind === 'verification_code' && !uiState.dismissed ? (
         <section className="apple-card apple-card-mobile" aria-live="polite">
           <div className="card-header">
@@ -292,8 +253,6 @@ export function ControllerView() {
           })()}
 
           <p className="card-footnote">Do not share this code with anyone.</p>
-
-          {uiState.notice ? <output className="card-feedback">{uiState.notice}</output> : null}
 
           <div className="card-actions card-actions-single">
             <button type="button" className="btn btn-primary" onClick={handleDismissCode}>
@@ -326,8 +285,21 @@ export function ControllerView() {
       {uiState.kind === 'needs_motion' ? (
         <section className="apple-card apple-card-mobile" aria-live="polite">
           <div className="card-header">
-            <h1 className="card-title">Enable Motion</h1>
-            <p className="card-body">Allow motion sensor access to control the 3D model.</p>
+            <h1 className="card-title">Motion Control Requested</h1>
+            <p className="card-body">
+              Your iPhone is being used to control the 3D model on your computer.
+            </p>
+          </div>
+
+          <div className="emblem-frame">
+            <img
+              src={motionEmblem}
+              alt=""
+              width="144"
+              height="144"
+              className="emblem-img"
+              decoding="async"
+            />
           </div>
 
           {uiState.notice ? (
@@ -336,10 +308,10 @@ export function ControllerView() {
 
           <div className="card-actions">
             <button type="button" className="btn btn-secondary" onClick={handleDisconnect}>
-              Disconnect
+              Do Not Allow
             </button>
             <button type="button" className="btn btn-primary" onClick={handleActivateMotion}>
-              Enable
+              Allow
             </button>
           </div>
         </section>

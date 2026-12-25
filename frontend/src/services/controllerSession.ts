@@ -21,8 +21,7 @@ import {
 export type ControllerUiState =
   | { kind: 'missing_invite' }
   | { kind: 'connecting' }
-  | { kind: 'pairing_request'; notice: string | null }
-  | { kind: 'verification_code'; code: string; dismissed: boolean; notice: string | null }
+  | { kind: 'verification_code'; code: string; dismissed: boolean }
   | { kind: 'needs_motion'; notice: string | null }
   | { kind: 'linking' }
   | { kind: 'queued'; position: number }
@@ -54,7 +53,6 @@ export class ControllerTransport {
   private inviteSecret: string | null = null;
   private controllerSecret: string | null = null;
   private pairCode: string | null = null;
-  private pairingAllowed = false;
   private codeDismissed = false;
 
   private ws: WebSocket | null = null;
@@ -78,6 +76,7 @@ export class ControllerTransport {
   private turnWarningSec: number | null = null;
   private relayRequested = false;
   private wantsRelay = false;
+  private pendingRelayAfterMotion = false;
 
   private motionEnabled = false;
   private sensorReady = false;
@@ -133,33 +132,6 @@ export class ControllerTransport {
     this.emitState({ kind: 'missing_invite' });
   }
 
-  // Deve ser chamado direto no toque em "Allow" para o iOS aceitar requestPermission no gesto.
-  async allowPairingFromGesture(): Promise<void> {
-    const attempt = this.attemptId;
-    const perm = await this.sensor.requestPermissionFromGesture();
-    if (this.disposed || attempt !== this.attemptId || (!this.pairCode && !this.paired)) {
-      return;
-    }
-
-    if (!perm.ok) {
-      this.motionEnabled = false;
-      this.sensorReady = false;
-      this.sensorNotice =
-        perm.reason === 'unsupported'
-          ? 'Orientation sensors are unavailable in this browser.'
-          : 'Motion permission was denied. Allow access and try again.';
-      this.syncUiState();
-      return;
-    }
-
-    this.pairingAllowed = true;
-    this.codeDismissed = false;
-    this.motionEnabled = true;
-    this.sensorNotice = null;
-    this.sensor.start(this.handleSensorPose, this.handleSensorStatus);
-    this.syncUiState();
-  }
-
   declinePairing(): void {
     if (this.disposed) {
       return;
@@ -184,7 +156,7 @@ export class ControllerTransport {
     this.syncUiState();
   }
 
-  // Fallback para reativar sensores caso a sessão já esteja pareada sem amostras válidas.
+  // Chamado direto no toque em "Allow" após confirmação do código no computador.
   async activateMotionFromGesture(): Promise<void> {
     const attempt = this.attemptId;
     const perm = await this.sensor.requestPermissionFromGesture();
@@ -206,6 +178,10 @@ export class ControllerTransport {
     this.motionEnabled = true;
     this.sensorNotice = null;
     this.sensor.start(this.handleSensorPose, this.handleSensorStatus);
+    if (this.pendingRelayAfterMotion && !this.channelReady && this.activeRoute !== 'relay') {
+      this.pendingRelayAfterMotion = false;
+      this.requestRelayFallback();
+    }
     this.syncUiState();
   }
 
@@ -434,7 +410,6 @@ export class ControllerTransport {
         this.wsReconnectAttempt = 0;
         this.pairCode = msg.code;
         this.controllerSecret = msg.controller_secret;
-        this.pairingAllowed = false;
         this.codeDismissed = false;
         this.syncUiState();
         break;
@@ -458,6 +433,7 @@ export class ControllerTransport {
         this.activeRouteGen = msg.route_gen;
         this.relayRequested = false;
         this.wantsRelay = false;
+        this.pendingRelayAfterMotion = false;
         if (this.prepareWebRtcPeer()) {
           this.directFallbackTimerId = window.setTimeout(
             this.handleDirectFallbackTimeout,
@@ -753,6 +729,7 @@ export class ControllerTransport {
     this.queuedPosition = null;
     this.relayRequested = false;
     this.wantsRelay = false;
+    this.pendingRelayAfterMotion = false;
     this.channelReady = true;
     this.startDcKeepalive();
     this.transmitter.configure(this.activeRoute, this.activeRouteGen, this.dc, this.ws);
@@ -818,6 +795,14 @@ export class ControllerTransport {
     if (this.disposed || !this.paired || this.activeRoute === 'relay' || this.relayRequested) {
       return;
     }
+    // Não reserva vaga de relay nem interrompe a tela de consentimento antes do toque em "Allow".
+    if (!this.motionEnabled) {
+      this.pendingRelayAfterMotion = true;
+      this.clearDirectFallbackTimer();
+      this.clearDisconnectGraceTimer();
+      return;
+    }
+    this.pendingRelayAfterMotion = false;
     this.wantsRelay = true;
     this.relayRequested = true;
     this.clearDirectFallbackTimer();
@@ -875,19 +860,11 @@ export class ControllerTransport {
     }
     if (!this.paired) {
       if (this.pairCode) {
-        if (!this.pairingAllowed) {
-          this.emitState({
-            kind: 'pairing_request',
-            notice: this.sensorNotice,
-          });
-        } else {
-          this.emitState({
-            kind: 'verification_code',
-            code: this.pairCode,
-            dismissed: this.codeDismissed,
-            notice: this.sensorNotice,
-          });
-        }
+        this.emitState({
+          kind: 'verification_code',
+          code: this.pairCode,
+          dismissed: this.codeDismissed,
+        });
       }
       return;
     }
@@ -917,7 +894,6 @@ export class ControllerTransport {
     this.attemptId += 1;
     this.sessionGen += 1;
     this.paired = false;
-    this.pairingAllowed = false;
     this.codeDismissed = false;
     this.channelReady = false;
     this.queuedPosition = null;
@@ -926,6 +902,7 @@ export class ControllerTransport {
     this.turnWarningSec = null;
     this.relayRequested = false;
     this.wantsRelay = false;
+    this.pendingRelayAfterMotion = false;
     this.motionEnabled = false;
     this.sensorReady = false;
     this.sensorNotice = null;

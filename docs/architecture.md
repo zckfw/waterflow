@@ -87,11 +87,11 @@ sequenceDiagram
     Worker-->>Ctrl: pair_pending(code, controller_secret)
     Worker-->>Host: pair_request (sem código)
 
-    Note over Ctrl: Print 1: Allow solicita permissão de movimento no gesto
-    Note over Ctrl: Print 2: Exibe código de 6 dígitos + OK
+    Note over Ctrl: Exibe código de 6 dígitos (+ OK opcional)
     Host->>Worker: pair_verify(code)
     Worker-->>Host: pair_confirmed(direct, route_gen=1)
     Worker-->>Ctrl: pair_confirmed(direct, route_gen=1)
+    Note over Ctrl: Motion Control Requested: Allow pede permissão de movimento no gesto
 
     Host->>Ctrl: signal_offer / signal_answer / signal_ice (via WSS)
     Ctrl-->>Host: Pacotes binários de 24 bytes via DataChannel (30 Hz)
