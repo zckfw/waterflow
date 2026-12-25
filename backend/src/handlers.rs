@@ -14,9 +14,9 @@ use crate::infra::http::{
 };
 
 const MAX_RENEW_BODY_BYTES: usize = 1_024;
-const INTERNAL_ROOM_INIT_URL: &str = "https://waterflow.internal/internal/init";
-const INTERNAL_ROOM_RENEW_URL: &str = "https://waterflow.internal/internal/renew";
-const INTERNAL_ROOM_WS_URL: &str = "https://waterflow.internal/ws";
+const INTERNAL_ROOM_INIT_URL: &str = "https://ballninja.internal/internal/init";
+const INTERNAL_ROOM_RENEW_URL: &str = "https://ballninja.internal/internal/renew";
+const INTERNAL_ROOM_WS_URL: &str = "https://ballninja.internal/ws";
 
 // Roteamento estrito de /api/* sem nunca devolver HTML em respostas de API.
 pub async fn handle_api(req: Request, env: Env, url: &Url) -> Result<Response> {
@@ -24,7 +24,7 @@ pub async fn handle_api(req: Request, env: Env, url: &Url) -> Result<Response> {
     let method = req.method();
 
     if method == Method::Get && path == "/api/status" {
-        return json_response(&serde_json::json!({ "ok": true, "app": "waterflow" }), 200);
+        return json_response(&serde_json::json!({ "ok": true, "app": "ballninja" }), 200);
     }
 
     if method == Method::Post && path == "/api/rooms" {

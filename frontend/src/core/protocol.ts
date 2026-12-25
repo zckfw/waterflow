@@ -44,6 +44,7 @@ export type ClientMessage =
   | { type: 'relay_leave' }
   | { type: 'direct_ready' }
   | { type: 'route_ack'; route_gen: number }
+  | { type: 'trigger'; pressed: boolean }
   | { type: 'disconnect' };
 
 export type ServerMessage =
@@ -76,6 +77,7 @@ export type ServerMessage =
   | { type: 'relay_turn_warning'; remaining_ms: number }
   | { type: 'relay_turn_ended'; reason?: string }
   | { type: 'session_ended'; reason: string }
+  | { type: 'trigger'; pressed: boolean }
   | { type: 'error'; code: string; message: string };
 
 export interface DecodedPose {

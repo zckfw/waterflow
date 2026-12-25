@@ -1,11 +1,12 @@
 {
-  "name": "waterflow",
+  "name": "ballninja",
   "version": "0.1.0",
   "private": true,
   "type": "module",
   "scripts": {
     "dev:web": "vite --config frontend/vite.config.ts",
     "dev": "wrangler dev",
+    "dev:iphone": "node scripts/dev-iphone.mjs",
     "lint:web": "biome check frontend/src",
     "format:web": "biome format --write frontend/src",
     "lint:rust": "cargo clippy --all-targets -- -D warnings",

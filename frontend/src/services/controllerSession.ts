@@ -8,6 +8,8 @@ import {
   DC_BYE_FRAME,
   DC_KEEPALIVE_FRAME,
   DC_KEEPALIVE_INTERVAL_MS,
+  DC_TRIGGER_DOWN_FRAME,
+  DC_TRIGGER_UP_FRAME,
   DIRECT_FALLBACK_TIMEOUT_MS,
   DISCONNECTED_GRACE_MS,
   MAX_TRANSIENT_RETRIES,
@@ -82,6 +84,7 @@ export class ControllerTransport {
   private sensorReady = false;
   private sensorNotice: string | null = null;
   private latestPose: Quaternion | null = null;
+  private triggerPressed = false;
 
   private readonly sensor = new OrientationSensor();
   private readonly transmitter = new PoseTransmitter();
@@ -185,14 +188,23 @@ export class ControllerTransport {
     this.syncUiState();
   }
 
-  recalibrate(): void {
-    if (this.disposed || !this.motionEnabled) {
+  // Envia o estado do botão de corte/clique pelo DataChannel (< 2 ms) com garantia confiável via WSS.
+  setTrigger(pressed: boolean): void {
+    if (this.disposed || !this.paired || !this.channelReady || this.queuedPosition !== null) {
       return;
     }
-    this.sensorNotice = null;
-    this.latestPose = null;
-    this.sensor.recalibrate();
-    this.syncUiState();
+    if (this.triggerPressed === pressed) {
+      return;
+    }
+    this.triggerPressed = pressed;
+    if (this.activeRoute === 'direct' && this.dc && this.dc.readyState === 'open') {
+      try {
+        this.dc.send(pressed ? DC_TRIGGER_DOWN_FRAME : DC_TRIGGER_UP_FRAME);
+      } catch {
+        // Fallback confiável segue abaixo pelo WSS.
+      }
+    }
+    sendControlJson(this.ws, { type: 'trigger', pressed });
   }
 
   leaveQueue(): void {
@@ -573,6 +585,7 @@ export class ControllerTransport {
       case 'pair_code_resent':
       case 'invite_expired':
       case 'signal_answer':
+      case 'trigger':
         break;
     }
   }
@@ -842,10 +855,6 @@ export class ControllerTransport {
       this.motionEnabled = false;
       this.sensor.stop();
       this.sensorNotice = 'No orientation data received. Enable motion again over HTTPS.';
-    } else if (status.kind === 'recalibrated_rotation') {
-      // Invalida a pose anterior da base antiga antes da nova calibração.
-      this.latestPose = null;
-      this.sensorNotice = 'Orientation re-anchored after screen rotation.';
     }
     this.syncUiState();
   };
@@ -877,7 +886,7 @@ export class ControllerTransport {
       return;
     }
 
-    // Só exibe recalibrate quando a rota e os sensores estão realmente ativos.
+    // Só exibe o controle ativo quando a rota e os sensores estão prontos.
     if (!this.channelReady || !this.sensorReady) {
       this.emitState({ kind: 'linking' });
       return;
@@ -907,6 +916,7 @@ export class ControllerTransport {
     this.sensorReady = false;
     this.sensorNotice = null;
     this.latestPose = null;
+    this.triggerPressed = false;
     this.roomId = null;
     this.inviteSecret = null;
     this.controllerSecret = null;

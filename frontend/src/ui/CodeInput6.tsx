@@ -10,7 +10,7 @@ interface CodeInput6Props {
 
 const DIGIT_SLOTS = [0, 1, 2, 3, 4, 5] as const;
 
-// Entrada de 6 dígitos no padrão Apple com foco automático, colagem e envio imediato.
+// Entrada de 6 dígitos com foco automático, colagem e supressão de gerenciadores de senha (iCloud/Chrome).
 export function CodeInput6({ disabled, resetSeq, hasError, onComplete }: CodeInput6Props) {
   const [digits, setDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [shaking, setShaking] = useState<boolean>(false);
@@ -46,6 +46,10 @@ export function CodeInput6({ disabled, resetSeq, hasError, onComplete }: CodeInp
     (next: string[], nextFocusIndex: number) => {
       setDigits(next);
       if (next.every((d) => d.length === 1)) {
+        // Remove foco antes de enviar para evitar sugestão de salvar senha no iCloud/Safari.
+        for (const el of inputsRef.current) {
+          el?.blur();
+        }
         onComplete(next.join(''));
       } else {
         focusSlot(nextFocusIndex);
@@ -131,7 +135,7 @@ export function CodeInput6({ disabled, resetSeq, hasError, onComplete }: CodeInp
   return (
     <fieldset
       className={shaking ? 'code-grid code-grid-shake' : 'code-grid'}
-      aria-label="Six-digit verification code"
+      aria-label="Six-digit pairing code"
       disabled={disabled}
     >
       {DIGIT_SLOTS.map((slot) => (
@@ -141,9 +145,17 @@ export function CodeInput6({ disabled, resetSeq, hasError, onComplete }: CodeInp
             inputsRef.current[slot] = el;
           }}
           type="text"
+          name={`pair_tile_${slot}`}
           inputMode="numeric"
-          pattern="[0-9]*"
-          autoComplete={slot === 0 ? 'one-time-code' : 'off'}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          enterKeyHint="done"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
           maxLength={6}
           className={hasError ? 'code-tile code-tile-error' : 'code-tile'}
           value={digits[slot] ?? ''}

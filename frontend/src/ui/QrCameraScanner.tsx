@@ -181,7 +181,7 @@ export function QrCameraScanner({ onScan, onCancel }: QrCameraScannerProps) {
             stopCamera();
             onScanRef.current(parsed);
           } else {
-            setStatus({ kind: 'scanning', hint: 'Point at the waterflow QR code.' });
+            setStatus({ kind: 'scanning', hint: 'Point at the BallNinja QR code.' });
           }
         } catch {
           stopCamera();

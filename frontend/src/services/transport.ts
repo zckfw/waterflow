@@ -12,7 +12,8 @@ export const WS_PING_INTERVAL_MS = 4_000;
 export const WS_CLOSE_FLUSH_DELAY_MS = 80;
 export const DC_KEEPALIVE_INTERVAL_MS = 3_000;
 export const DC_SILENCE_CHECK_MS = 9_000;
-export const DIRECT_MIN_INTERVAL_MS = 1000 / 30;
+// 60 Hz no WebRTC direto P2P (latência mínima) e 20 Hz no relay WSS (respeita cota do servidor).
+export const DIRECT_MIN_INTERVAL_MS = 1000 / 60;
 export const RELAY_MIN_INTERVAL_MS = 1000 / 20;
 export const MAX_BUFFERED_BYTES = 64;
 export const MAX_POSE_AGE_MS = 250;
@@ -20,9 +21,11 @@ export const MAX_TRANSIENT_RETRIES = 3;
 
 const RETRY_BASE_DELAYS_MS = [500, 1_200, 2_400] as const;
 
-// Quadros curtos no DataChannel: 1 B para keepalive e 2 B para encerramento imediato.
+// Quadros curtos no DataChannel: 1 B keepalive, 2 B BYE e 2 B gatilho de corte/clique.
 export const DC_KEEPALIVE_FRAME = new Uint8Array([0x00]);
 export const DC_BYE_FRAME = new Uint8Array([0x01, 0x02]);
+export const DC_TRIGGER_DOWN_FRAME = new Uint8Array([0x03, 0x01]);
+export const DC_TRIGGER_UP_FRAME = new Uint8Array([0x03, 0x00]);
 
 export function isDcByeFrame(buffer: ArrayBuffer): boolean {
   if (buffer.byteLength !== 2) {
@@ -30,6 +33,17 @@ export function isDcByeFrame(buffer: ArrayBuffer): boolean {
   }
   const bytes = new Uint8Array(buffer);
   return bytes[0] === 0x01 && bytes[1] === 0x02;
+}
+
+export function decodeDcTriggerFrame(buffer: ArrayBuffer): boolean | null {
+  if (buffer.byteLength !== 2) {
+    return null;
+  }
+  const bytes = new Uint8Array(buffer);
+  if (bytes[0] !== 0x03) {
+    return null;
+  }
+  return bytes[1] === 0x01;
 }
 
 export function buildWsUrl(roomId: string): string {
@@ -66,7 +80,7 @@ export function parseRetryAfterSeconds(response: Response): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
-// Transmissor com limite de frequência (30 Hz WebRTC / 20 Hz WSS), teto de buffer e expiração.
+// Transmissor com limite de frequência (60 Hz WebRTC / 20 Hz WSS), teto de buffer e expiração.
 export class PoseTransmitter {
   private route: RouteMode = 'none';
   private routeGen = 0;

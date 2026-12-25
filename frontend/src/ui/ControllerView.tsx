@@ -57,7 +57,10 @@ function splitVerificationCode(code: string): [string, string] {
 export function ControllerView() {
   const [uiState, setUiState] = useState<ControllerUiState>({ kind: 'connecting' });
   const [scannerOpen, setScannerOpen] = useState<boolean>(false);
+  const [confirmDisconnect, setConfirmDisconnect] = useState<boolean>(false);
+  const [triggerHeld, setTriggerHeld] = useState<boolean>(false);
   const ctrlRef = useRef<ControllerTransport | null>(null);
+  const disconnectConfirmTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const { controller, isNew } = acquireController(setUiState);
@@ -137,12 +140,83 @@ export function ControllerView() {
     void ctrlRef.current?.activateMotionFromGesture();
   }, []);
 
-  const handleRecalibrate = useCallback(() => {
-    ctrlRef.current?.recalibrate();
+  const handleTriggerDown = useCallback((event: React.PointerEvent<HTMLButtonElement>) => {
+    event.preventDefault();
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignora em navegadores sem captura para este pointerId.
+    }
+    setTriggerHeld(true);
+    ctrlRef.current?.setTrigger(true);
+  }, []);
+
+  const handleTriggerUp = useCallback(() => {
+    setTriggerHeld(false);
+    ctrlRef.current?.setTrigger(false);
+  }, []);
+
+  const handleTriggerKeyDown = useCallback((event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (event.repeat) {
+      return;
+    }
+    if (event.code === 'Space' || event.key === 'Enter') {
+      event.preventDefault();
+      setTriggerHeld(true);
+      ctrlRef.current?.setTrigger(true);
+    }
+  }, []);
+
+  const handleTriggerKeyUp = useCallback((event: React.KeyboardEvent<HTMLButtonElement>) => {
+    if (event.code === 'Space' || event.key === 'Enter') {
+      event.preventDefault();
+      setTriggerHeld(false);
+      ctrlRef.current?.setTrigger(false);
+    }
   }, []);
 
   const handleDisconnect = useCallback(() => {
     ctrlRef.current?.disconnect();
+  }, []);
+
+  const cancelDisconnectConfirm = useCallback(() => {
+    if (disconnectConfirmTimerRef.current !== null) {
+      window.clearTimeout(disconnectConfirmTimerRef.current);
+      disconnectConfirmTimerRef.current = null;
+    }
+    setConfirmDisconnect(false);
+  }, []);
+
+  // Confirmação em dois passos no canto superior (longe do polegar) com retorno automático em 3,5 s.
+  const handleAskDisconnect = useCallback(() => {
+    if (disconnectConfirmTimerRef.current !== null) {
+      window.clearTimeout(disconnectConfirmTimerRef.current);
+    }
+    setConfirmDisconnect(true);
+    disconnectConfirmTimerRef.current = window.setTimeout(() => {
+      disconnectConfirmTimerRef.current = null;
+      setConfirmDisconnect(false);
+    }, 3500);
+  }, []);
+
+  const handleConfirmDisconnect = useCallback(() => {
+    cancelDisconnectConfirm();
+    ctrlRef.current?.disconnect();
+  }, [cancelDisconnectConfirm]);
+
+  useEffect(() => {
+    if (uiState.kind !== 'active') {
+      cancelDisconnectConfirm();
+      setTriggerHeld(false);
+    }
+  }, [uiState.kind, cancelDisconnectConfirm]);
+
+  useEffect(() => {
+    return () => {
+      if (disconnectConfirmTimerRef.current !== null) {
+        window.clearTimeout(disconnectConfirmTimerRef.current);
+      }
+    };
   }, []);
 
   const handleLeaveQueue = useCallback(() => {
@@ -158,7 +232,7 @@ export function ControllerView() {
   }, []);
 
   return (
-    <main className="viewport">
+    <main className={`viewport${uiState.kind === 'active' ? ' viewport-remote' : ''}`}>
       {scannerOpen ? (
         <QrCameraScanner onScan={handleQrScanned} onCancel={handleCloseScanner} />
       ) : null}
@@ -289,7 +363,7 @@ export function ControllerView() {
           <div className="card-header">
             <h1 className="card-title">Motion Control Requested</h1>
             <p className="card-body">
-              Your iPhone is being used to control the 3D model on your computer.
+              Your iPhone is being used as a motion controller on your computer.
             </p>
           </div>
 
@@ -368,26 +442,75 @@ export function ControllerView() {
       ) : null}
 
       {uiState.kind === 'active' ? (
-        <GlassCard className="apple-card apple-card-mobile" aria-live="polite">
-          <div className="card-header">
-            <h1 className="card-title">Motion Active</h1>
-            <p className="card-body">Tilt your iPhone to control movement.</p>
-          </div>
+        <section className="remote-shell" aria-live="polite">
+          {/* Barra superior distante do polegar: confirmação informal em dois toques. */}
+          <header className="remote-topbar">
+            <span className={`remote-status${confirmDisconnect ? ' remote-status-prompt' : ''}`}>
+              {confirmDisconnect
+                ? 'You sure?'
+                : uiState.turnWarningSec !== null
+                  ? `Relay ends in ${uiState.turnWarningSec}s`
+                  : 'Connected'}
+            </span>
 
-          {uiState.turnWarningSec !== null ? (
-            <output className="card-feedback">Relay turn ends in {uiState.turnWarningSec}s</output>
-          ) : null}
+            {confirmDisconnect ? (
+              <div className="remote-confirm-group">
+                <GlassButton
+                  variant="secondary"
+                  radius={999}
+                  className="remote-top-btn"
+                  onClick={cancelDisconnectConfirm}
+                >
+                  No
+                </GlassButton>
+                <GlassButton
+                  variant="secondary"
+                  radius={999}
+                  className="remote-top-btn remote-top-btn-danger"
+                  onClick={handleConfirmDisconnect}
+                >
+                  Yes
+                </GlassButton>
+              </div>
+            ) : (
+              <GlassButton
+                variant="secondary"
+                radius={999}
+                className="remote-top-btn"
+                onClick={handleAskDisconnect}
+              >
+                Disconnect
+              </GlassButton>
+            )}
+          </header>
+
           {uiState.notice ? <output className="card-feedback">{uiState.notice}</output> : null}
 
-          <div className="card-actions">
-            <GlassButton variant="secondary" className="btn" onClick={handleDisconnect}>
-              Disconnect
-            </GlassButton>
-            <GlassButton variant="primary" className="btn" onClick={handleRecalibrate}>
-              Recalibrate
-            </GlassButton>
-          </div>
-        </GlassCard>
+          {/* Área principal dedicada ao polegar (sem olhar para a tela, sem botões abaixo). */}
+          <GlassButton
+            variant={triggerHeld ? 'primary' : 'secondary'}
+            radius={28}
+            className={`trigger-pad-full${triggerHeld ? ' trigger-pad-active' : ''}`}
+            aria-pressed={triggerHeld}
+            onPointerDown={handleTriggerDown}
+            onPointerUp={handleTriggerUp}
+            onPointerCancel={handleTriggerUp}
+            onLostPointerCapture={handleTriggerUp}
+            onKeyDown={handleTriggerKeyDown}
+            onKeyUp={handleTriggerKeyUp}
+          >
+            <svg width="36" height="36" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <path
+                d="M12 3L19 12L12 21L5 12L12 3Z"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                fill={triggerHeld ? 'currentColor' : 'none'}
+              />
+            </svg>
+            <span className="trigger-pad-title">{triggerHeld ? 'Slicing' : 'Hold to Slice'}</span>
+            <span className="trigger-pad-hint">Hold to slice or tap to select</span>
+          </GlassButton>
+        </section>
       ) : null}
 
       {uiState.kind === 'turn_ended' ? (

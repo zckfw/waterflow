@@ -55,6 +55,9 @@ pub enum ClientMessage {
     RouteAck {
         route_gen: u16,
     },
+    Trigger {
+        pressed: bool,
+    },
     Disconnect,
 }
 
@@ -115,6 +118,9 @@ pub enum ServerMessage {
     },
     SessionEnded {
         reason: String,
+    },
+    Trigger {
+        pressed: bool,
     },
     Error {
         code: String,

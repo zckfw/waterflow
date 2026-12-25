@@ -1,9 +1,9 @@
 [package]
-name = "waterflow-backend"
+name = "ballninja-backend"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Cloudflare Workers Rust backend for waterflow."
+description = "Cloudflare Workers Rust backend for ballninja."
 
 [lib]
 crate-type = ["cdylib", "rlib"]

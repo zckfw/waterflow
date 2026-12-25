@@ -2,8 +2,7 @@ import type { Quaternion } from '../core/protocol';
 import {
   buildGravityAlignedBaseInverse,
   computeRelativeQuaternion,
-  readScreenAngle,
-  toCorrectedWorldQuaternion,
+  deviceEulerToQuaternion,
 } from '../core/quaternion';
 
 interface DeviceOrientationConstructorWithPermission {
@@ -13,16 +12,13 @@ interface DeviceOrientationConstructorWithPermission {
 export type SensorPermissionResult =
   { ok: true } | { ok: false; reason: 'unsupported' | 'denied' | 'error' };
 
-export type SensorStatus =
-  { kind: 'ready' } | { kind: 'no_events' } | { kind: 'recalibrated_rotation' };
+export type SensorStatus = { kind: 'ready' } | { kind: 'no_events' };
 
 const EVENT_WATCHDOG_MS = 2500;
 
 export class OrientationSensor {
   private listening = false;
-  private screenAngle = readScreenAngle();
   private neutralInv: Quaternion | null = null;
-  private lastWorld: Quaternion | null = null;
   private lastAlpha: number | null = null;
   private receivedValidSample = false;
   private watchdogId: number | null = null;
@@ -56,31 +52,13 @@ export class OrientationSensor {
     this.stop();
     this.onPose = onPose;
     this.onStatus = onStatus;
-    this.screenAngle = readScreenAngle();
     this.neutralInv = null;
-    this.lastWorld = null;
     this.lastAlpha = null;
     this.receivedValidSample = false;
     this.listening = true;
 
     window.addEventListener('deviceorientation', this.handleDeviceOrientation, false);
-    if (window.screen?.orientation) {
-      window.screen.orientation.addEventListener('change', this.handleScreenOrientationChange);
-    } else {
-      window.addEventListener('orientationchange', this.handleScreenOrientationChange);
-    }
-
     this.watchdogId = window.setTimeout(this.handleWatchdogTimeout, EVENT_WATCHDOG_MS);
-  }
-
-  recalibrate(): void {
-    if (this.lastWorld) {
-      // Realinha apenas o rumo horizontal (yaw), mantendo o ângulo real de inclinação (gravidade).
-      this.neutralInv = buildGravityAlignedBaseInverse(this.lastWorld);
-      this.onPose?.(computeRelativeQuaternion(this.neutralInv, this.lastWorld));
-    } else {
-      this.neutralInv = null;
-    }
   }
 
   stop(): void {
@@ -90,17 +68,11 @@ export class OrientationSensor {
     }
     if (this.listening) {
       window.removeEventListener('deviceorientation', this.handleDeviceOrientation, false);
-      if (window.screen?.orientation) {
-        window.screen.orientation.removeEventListener('change', this.handleScreenOrientationChange);
-      } else {
-        window.removeEventListener('orientationchange', this.handleScreenOrientationChange);
-      }
       this.listening = false;
     }
     this.onPose = null;
     this.onStatus = null;
     this.neutralInv = null;
-    this.lastWorld = null;
     this.lastAlpha = null;
     this.receivedValidSample = false;
   }
@@ -110,18 +82,6 @@ export class OrientationSensor {
     if (!this.receivedValidSample && this.listening) {
       this.onStatus?.({ kind: 'no_events' });
     }
-  };
-
-  private readonly handleScreenOrientationChange = (): void => {
-    const nextAngle = readScreenAngle();
-    if (nextAngle === this.screenAngle) {
-      return;
-    }
-    this.screenAngle = nextAngle;
-    // Limpa neutro e última pose na base antiga para exigir amostra nova na orientação atual.
-    this.neutralInv = null;
-    this.lastWorld = null;
-    this.onStatus?.({ kind: 'recalibrated_rotation' });
   };
 
   private readonly handleDeviceOrientation = (event: DeviceOrientationEvent): void => {
@@ -138,7 +98,7 @@ export class OrientationSensor {
       return;
     }
 
-    // Preserva o último rumo conhecido quando alpha falha pontualmente, evitando salto brusco.
+    // Preserva o último rumo conhecido quando alpha falha pontualmente, evitando saltos.
     let safeAlpha: number;
     if (typeof alpha === 'number' && Number.isFinite(alpha)) {
       this.lastAlpha = alpha;
@@ -149,8 +109,8 @@ export class OrientationSensor {
       safeAlpha = 0;
     }
 
-    const world = toCorrectedWorldQuaternion(safeAlpha, beta, gamma, this.screenAngle);
-    this.lastWorld = world;
+    // Usa eixos físicos fixos do aparelho para manter a mira estável mesmo se o iOS girar a tela.
+    const world = deviceEulerToQuaternion(safeAlpha, beta, gamma);
 
     if (!this.receivedValidSample) {
       this.receivedValidSample = true;

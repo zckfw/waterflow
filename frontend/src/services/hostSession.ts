@@ -13,6 +13,7 @@ import {
   DC_SILENCE_CHECK_MS,
   DIRECT_FALLBACK_TIMEOUT_MS,
   DISCONNECTED_GRACE_MS,
+  decodeDcTriggerFrame,
   isDcByeFrame,
   MAX_TRANSIENT_RETRIES,
   parseRetryAfterSeconds,
@@ -53,6 +54,7 @@ export interface HostTransportCallbacks {
   onState: (state: HostUiState) => void;
   onFirstPose: (pose: Quaternion) => void;
   onPose: (pose: Quaternion) => void;
+  onTrigger?: (pressed: boolean) => void;
   onFreeze: () => void;
 }
 
@@ -97,6 +99,7 @@ export class HostTransport {
   private turnWarningSec: number | null = null;
   private relayRequested = false;
   private wantsRelay = false;
+  private remoteTriggerPressed = false;
 
   constructor(callbacks: HostTransportCallbacks) {
     this.callbacks = callbacks;
@@ -699,6 +702,11 @@ export class HostTransport {
         break;
       }
 
+      case 'trigger': {
+        this.applyRemoteTrigger(msg.pressed);
+        break;
+      }
+
       case 'error': {
         if (msg.code === 'resend_limit' && this.currentState.kind === 'confirming_pair') {
           this.resendLimitHit = true;
@@ -960,6 +968,12 @@ export class HostTransport {
       return;
     }
 
+    const triggerState = decodeDcTriggerFrame(event.data);
+    if (triggerState !== null) {
+      this.applyRemoteTrigger(triggerState);
+      return;
+    }
+
     // Keepalive de 1 byte diferencia celular imóvel de conexão perdida.
     if (event.data.byteLength === 1) {
       return;
@@ -1075,6 +1089,14 @@ export class HostTransport {
     this.emitState({ kind: 'session_ended', title });
   }
 
+  private applyRemoteTrigger(pressed: boolean): void {
+    if (!this.paired || this.remoteTriggerPressed === pressed) {
+      return;
+    }
+    this.remoteTriggerPressed = pressed;
+    this.callbacks.onTrigger?.(pressed);
+  }
+
   private resetSessionTransport(): void {
     this.sessionGen += 1;
     this.paired = false;
@@ -1085,6 +1107,10 @@ export class HostTransport {
     this.turnWarningSec = null;
     this.relayRequested = false;
     this.wantsRelay = false;
+    if (this.remoteTriggerPressed) {
+      this.remoteTriggerPressed = false;
+      this.callbacks.onTrigger?.(false);
+    }
     this.clearDirectFallbackTimer();
     this.clearDisconnectGraceTimer();
     this.clearDcCloseDelayTimer();

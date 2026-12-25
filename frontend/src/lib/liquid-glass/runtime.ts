@@ -1,5 +1,5 @@
 // Camada de detecção de hardware, física analítica de mola e tokens calibrados
-// (sincronizada a partir da biblioteca pessoal liquid-glass; adaptação MIT de unzoid/bilalgursen).
+// (sincronizada a partir da biblioteca pessoal liquid-glass).
 
 export type GlassTier = 'full' | 'lite' | 'css';
 

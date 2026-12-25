@@ -23,8 +23,8 @@ use crate::infra::sockets::{self, SocketRateRegistry};
 
 const STORAGE_ROOM_KEY: &str = "room_state_v1";
 const MAX_PENDING_SOCKETS: usize = 6;
-const INTERNAL_QUEUE_URL_ENQUEUE: &str = "https://waterflow.internal/enqueue";
-const INTERNAL_QUEUE_URL_RELEASE: &str = "https://waterflow.internal/release";
+const INTERNAL_QUEUE_URL_ENQUEUE: &str = "https://ballninja.internal/enqueue";
+const INTERNAL_QUEUE_URL_RELEASE: &str = "https://ballninja.internal/release";
 
 #[durable_object]
 pub struct RoomObject {
@@ -409,6 +409,9 @@ impl RoomObject {
                 self.handle_direct_ready(&mut room, now).await?;
             }
             ClientMessage::RouteAck { .. } => {}
+            ClientMessage::Trigger { pressed } => {
+                self.forward_trigger(ws, att, &room, pressed);
+            }
             ClientMessage::Disconnect => {
                 self.handle_disconnect(ws, att, &mut room, now).await?;
             }
@@ -763,6 +766,26 @@ impl RoomObject {
                 ServerMessage::SignalAnswer { sdp }
             };
             sockets::send_json_to(&self.state, &target_conn, &msg);
+        }
+    }
+
+    fn forward_trigger(
+        &self,
+        ws: &WebSocket,
+        att: &WsAttachment,
+        room: &RoomState,
+        pressed: bool,
+    ) {
+        if att.role != PeerRole::Controller {
+            let _ = ws.close(Some(1008), Some("invalid trigger"));
+            return;
+        }
+        if let Ok((_, target_conn)) = room.authorize_signal(&att.room_id, att.role, &att.conn_id) {
+            sockets::send_json_to(
+                &self.state,
+                &target_conn,
+                &ServerMessage::Trigger { pressed },
+            );
         }
     }
 

@@ -10,7 +10,7 @@ Toda a comunicação acontece na mesma origem HTTPS/WSS do Worker. Nenhuma rota 
 
 | Método | Rota | Limite padrão | Corpo / Parâmetros | Respostas |
 |---|---|---|---|---|
-| `GET` | `/api/status` | — | — | `200` `{ "ok": true, "app": "waterflow" }` |
+| `GET` | `/api/status` | — | — | `200` `{ "ok": true, "app": "ballninja" }` |
 | `POST` | `/api/rooms` | `5 req/min/IP` | Requer `Origin` exato | `201` `CreateRoomResponse`, `403`, `429` (`Retry-After`), `503` |
 | `POST` | `/api/rooms/:roomId/renew` | `5 req/min/sala` | Requer `Origin` exato; JSON `{ "host_secret": string }` | `200` `RenewInviteResponse`, `400`, `403`, `410`, `429`, `503` |
 | `GET` | `/api/ws?room=:roomId` | `10 req/min/IP` | Requer `Origin` exato e `Upgrade: websocket` | `101 Switching Protocols`, `400`, `403`, `404`, `426`, `429` |
@@ -57,6 +57,7 @@ Quadros de texto `"ping"` são respondidos com `"pong"` automaticamente pela inf
 | `relay_leave` | *(nenhum)* | `host` / `controller` (pareado) | Sai da fila de retransmissão ou libera vaga ativa. |
 | `direct_ready` | *(nenhum)* | `host` / `controller` (pareado) | Informa abertura do DataChannel direto e cancela eventual reserva/vaga de retransmissão. |
 | `route_ack` | `route_gen: number` | `host` / `controller` (pareado) | Confirma troca de geração de rota. |
+| `trigger` | `pressed: boolean` | `controller` (pareado) | Estado confiável do botão **Hold to Slice** (backup de entrega garantida do quadro rápido de 2 bytes no DataChannel). |
 | `disconnect` | *(nenhum)* | `host` / `controller` (pareado) | Encerra a sessão de forma limpa nos dois lados. |
 
 ### 3.2 Servidor -> Cliente (`ServerMessage`)
@@ -80,7 +81,8 @@ Quadros de texto `"ping"` são respondidos com `"pong"` automaticamente pela inf
 | `relay_full` | *(nenhum)* | ambos | Fila cheia (`5` ativos + `20` aguardando). |
 | `relay_turn_warning` | `remaining_ms: number` | ambos | Aviso 30 s antes do fim do turno de 5 min (`remaining_ms = 0` limpa o aviso se a fila esvaziar). |
 | `relay_turn_ended` | `reason?: "queue_turn" \| "session_limit"` | ambos | Fim do turno por fila ou pelo limite absoluto de 30 min; oferece retorno ao fim da fila. |
-| `session_ended` | `reason: string` | ambos | Encerramento da sessão; limpa modelo 3D e interrompe sensores. |
+| `trigger` | `pressed: boolean` | `host` | Estado do gatilho **Hold to Slice** encaminhado do controle autenticado (deduplicado com o DataChannel no host). |
+| `session_ended` | `reason: string` | ambos | Encerramento da sessão; fecha o palco do jogo e interrompe sensores. |
 | `error` | `code: string`, `message: string` | solicitante | Erro de autorização, fase, limite de reenvio (`resend_limit`) ou fila indisponível. |
 
 ### 3.3 Códigos de fechamento WebSocket
@@ -93,7 +95,7 @@ Quadros de texto `"ping"` são respondidos com `"pong"` automaticamente pela inf
 | `4000` | Convite renovado pelo host (sessão anterior encerrada). |
 | `4001` | Prazo de 5 s para autenticação inicial excedido (`auth_timeout`). |
 | `4002` | Janela de confirmação de pareamento expirada (90 s). |
-| `4003` | Credencial/convite inválido, expirado, sala ocupada ou excesso de tentativas 2FA. |
+| `4003` | Credencial/convite inválido, expirado, sala ocupada ou excesso de tentativas de código. |
 | `4004` | Sala inexistente ou já removida. |
 | `4009` | Conexão substituída por uma reconexão mais recente do mesmo papel. |
 
@@ -101,7 +103,7 @@ Quadros de texto `"ping"` são respondidos com `"pong"` automaticamente pela inf
 
 ## 4. Pacote Binário de Orientação (24 bytes, little-endian)
 
-Utilizado de forma idêntica no WebRTC DataChannel (`ordered: false`, `maxRetransmits: 0`, máx. **30 Hz**) e na rota de retransmissão WSS (máx. **20 Hz**).
+Utilizado de forma idêntica no WebRTC DataChannel (`ordered: false`, `maxRetransmits: 0`, máx. **60 Hz** P2P) e na rota de retransmissão WSS (máx. **20 Hz**).
 
 | Offset | Tamanho | Tipo (LE) | Campo | Regra de validação |
 |---:|---:|---|---|---|
@@ -121,9 +123,10 @@ Utilizado de forma idêntica no WebRTC DataChannel (`ordered: false`, `maxRetran
 3. Sessão no estado `Paired`, remetente autenticado como `controller` da mesma `room_id`.
 4. `seq` estritamente mais novo que o último aceito na geração de rota atual.
 5. `qx, qy, qz, qw` finitos e norma quadrática dentro de `[0.95, 1.05]` (`0.95 <= x² + y² + z² + w² <= 1.05`).
-6. No receptor, o quaternion é renormalizado antes do SLERP.
+6. No receptor, o quaternion é renormalizado antes de calcular os deltas incrementais Player Space.
 
 ### Quadros auxiliares no DataChannel direto
 
 - **1 byte (`0x00`)**: keepalive a cada 3 s para diferenciar celular imóvel de queda silenciosa do canal.
-- **2 bytes (`0x01 0x02`)**: quadro `BYE` enviado imediatamente no `Disconnect` para encerrar a cena 3D sem aguardar latência de fechamento de sinalização.
+- **2 bytes (`0x01 0x02`)**: quadro `BYE` enviado imediatamente no `Disconnect` para encerrar o jogo sem aguardar latência de fechamento de sinalização.
+- **2 bytes (`0x03 0x01` / `0x03 0x00`)**: estado instantâneo (`< 2 ms`) do gatilho **Hold to Slice** (`0x01` pressionado, `0x00` solto), acompanhado da mensagem JSON `trigger` via WSS como garantia de entrega.

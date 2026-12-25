@@ -64,7 +64,18 @@ pub fn has_exact_origin(req: &Request, url: &Url) -> bool {
     let Some(origin) = req.headers().get("Origin").ok().flatten() else {
         return false;
     };
-    origin == url.origin().ascii_serialization()
+    if origin == url.origin().ascii_serialization() {
+        return true;
+    }
+    // Permite túnel temporário HTTPS -> wrangler dev HTTP local sem relaxar a origem em produção.
+    if url.scheme() == "http" {
+        if let Some(host) = url.host_str() {
+            if host.ends_with(".trycloudflare.com") && origin == format!("https://{host}") {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 pub fn client_ip_key(req: &Request) -> String {

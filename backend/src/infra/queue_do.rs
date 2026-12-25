@@ -14,7 +14,7 @@ use crate::infra::env::{now_ms, queue_config, room_stub};
 use crate::infra::http::{error_json, json_response, post_json_to_stub};
 
 const STORAGE_QUEUE_KEY: &str = "relay_queue_v1";
-const INTERNAL_ROOM_NOTICE_URL: &str = "https://waterflow.internal/internal/notice";
+const INTERNAL_ROOM_NOTICE_URL: &str = "https://ballninja.internal/internal/notice";
 
 #[durable_object]
 pub struct RelayQueueObject {

@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "waterflow",
+  "name": "ballninja",
   "main": "backend/build/index.js",
   "compatibility_date": "2026-12-25",
   "workers_dev": true,

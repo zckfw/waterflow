@@ -9,13 +9,14 @@
 | **Alvo Wasm** | `rustup target add wasm32-unknown-unknown` |
 | **worker-build** | `cargo install worker-build` (usado no build customizado do Wrangler) |
 | **Wrangler** | Instalado localmente em `devDependencies` (`npx wrangler`) |
+| **cloudflared** *(opcional)* | Necessário apenas para `npm run dev:iphone` (túnel HTTPS local sem deploy) |
 
 ---
 
 ## 2. Estrutura do Projeto
 
 ```text
-waterflow/
+ballninja/
 ├── backend/                  # Worker Rust + Durable Objects (workers-rs)
 │   ├── Cargo.toml
 │   └── src/
@@ -29,9 +30,12 @@ waterflow/
 │   └── src/
 │       ├── assets/           # motion-emblem.png (512x512 alfa real)
 │       ├── core/             # protocol.ts, quaternion.ts, qr.ts
-│       ├── services/         # sensors, transport, hostSession, controllerSession, phone3d
-│       └── ui/               # Telas e componentes discretos
+│       ├── game/             # input.ts, hitTest.ts, simulation.ts, render2d.ts, audio.ts
+│       ├── lib/liquid-glass/ # Primitivos leves Liquid Glass (drop-in CSP-safe)
+│       ├── services/         # sensors, transport, hostSession, controllerSession
+│       └── ui/               # ComputerView, ControllerView, GameStage, AmbientSkyCanvas e cartões
 ├── docs/                     # Documentação técnica formal
+├── scripts/                  # dev-iphone.mjs (Vite HMR + Wrangler /api + Quick Tunnel HTTPS)
 ├── biome.json                # Lint e formatação estrita do frontend
 ├── package.json              # Scripts de verificação e dependências do frontend
 └── wrangler.jsonc            # Configuração Workers Free, Static Assets, DOs e Rate Limits
@@ -44,6 +48,7 @@ waterflow/
 | Comando | O que executa |
 |---|---|
 | `npm run check` | Pipeline completo: `biome check` → `tsc --noEmit` → `vite build` → `cargo clippy --all-targets -- -D warnings` → `cargo test --locked` → `wrangler deploy --dry-run`. |
+| `npm run dev:iphone` | **Teste em iPhone real sem deploy:** sobe Vite HMR (`127.0.0.1:8787`) com proxy `/api` HTTP+WS para `wrangler dev` (`127.0.0.1:8788`) e expõe um túnel HTTPS temporário (`https://*.trycloudflare.com`, protocolo HTTP/2). |
 | `npm run dev` | Sobe o Worker Rust + Static Assets localmente via `wrangler dev` (`http://127.0.0.1:8787`). |
 | `npm run dev:web` | Servidor de desenvolvimento Vite apenas do frontend. |
 | `npm run test:rust` | Executa os 3 testes nativos do domínio em Rust (`cargo test --locked`). |
@@ -83,6 +88,7 @@ Mantidos em `backend/src/lib.rs`, cobrindo as invariantes críticas do domínio 
 2. Execute `npm run check` e confirme zero avisos/erros.
 3. Faça o deploy manual com `npx wrangler deploy`.
 4. Verifique em produção:
-   - `GET /` retorna `200` com cabeçalhos de segurança (`CSP`, `Permissions-Policy`).
-   - `GET /api/status` retorna `200` com `Cache-Control: no-store`.
+   - `GET /` retorna `200` com cabeçalhos de segurança (`CSP`, `Permissions-Policy`) e `<title>BallNinja</title>`.
+   - `GET /favicon.svg` retorna `200` (`image/svg+xml`).
+   - `GET /api/status` retorna `200` `{ "ok": true, "app": "ballninja" }` com `Cache-Control: no-store`.
    - Rotas `/api/*` inexistentes retornam JSON `404` (nunca HTML).

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { buildLocalQrSvg } from '../core/qr';
+import { GlassCard } from '../lib/liquid-glass';
 
 interface QrCodeCardProps {
   value: string | null;
@@ -16,7 +17,7 @@ function formatTimer(remainingMs: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-// Exibe o QR quadrado limpo, a barra contínua de expiração e recarga no próprio lugar.
+// Cartão Liquid Glass flutuando sobre o céu vivo do jogo com QR quadrado limpo e explicação direta.
 export function QrCodeCard({ value, expiresAtMs, durationMs, expired, onReload }: QrCodeCardProps) {
   const qr = useMemo(() => (value ? buildLocalQrSvg(value) : null), [value]);
   const barFillRef = useRef<HTMLDivElement | null>(null);
@@ -65,8 +66,13 @@ export function QrCodeCard({ value, expiresAtMs, durationMs, expired, onReload }
   }, [expiresAtMs, durationMs, expired]);
 
   return (
-    <section className="qr-stage" aria-live="polite">
-      <p className="qr-caption">Scan the QR code with your iPhone for motion control.</p>
+    <GlassCard className="apple-card apple-card-desktop qr-glass-card" aria-live="polite">
+      <div className="card-header">
+        <h1 className="card-title">Slice with your iPhone</h1>
+        <p className="card-body">
+          Scan this QR code with your iPhone to slice flying targets using motion control.
+        </p>
+      </div>
 
       <div className={expired ? 'qr-box qr-box-expired' : 'qr-box'}>
         {!expired && qr ? (
@@ -128,6 +134,6 @@ export function QrCodeCard({ value, expiresAtMs, durationMs, expired, onReload }
           <output className="qr-timer-value">{label}</output>
         </div>
       </div>
-    </section>
+    </GlassCard>
   );
 }

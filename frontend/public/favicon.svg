@@ -1,4 +1,61 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="6" fill="#0d0f12"/>
-  <rect x="9" y="5" width="14" height="22" rx="3" fill="none" stroke="#f2f4f7" stroke-width="2.2"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1d6fd6"/>
+      <stop offset="100%" stop-color="#0b224a"/>
+    </linearGradient>
+    <radialGradient id="ballOuter" cx="35%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="55%" stop-color="#cbe8ff"/>
+      <stop offset="100%" stop-color="#5da8f2"/>
+    </radialGradient>
+    <linearGradient id="cutFace" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7ce8ff"/>
+      <stop offset="100%" stop-color="#1b74e4"/>
+    </linearGradient>
+    <linearGradient id="blade" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#d9e8f8"/>
+      <stop offset="50%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#eaf4ff"/>
+    </linearGradient>
+    <clipPath id="halfTop">
+      <rect x="-32" y="-32" width="64" height="32"/>
+    </clipPath>
+    <clipPath id="halfBottom">
+      <rect x="-32" y="0" width="64" height="32"/>
+    </clipPath>
+  </defs>
+
+  <!-- Fundo quadrado arredondado inspirado no céu do BallNinja -->
+  <rect width="64" height="64" rx="14" fill="url(#bg)"/>
+
+  <!-- Respingos luminosos ao longo do corte -->
+  <path d="M38 19 L46 8 L43 18 L54 14 L44 23 Z" fill="#7ce8ff" opacity="0.92"/>
+  <path d="M23 44 L11 56 L17 44 L8 47 L20 39 Z" fill="#7ce8ff" opacity="0.88"/>
+  <circle cx="52" cy="34" r="3" fill="#7ce8ff"/>
+  <circle cx="15" cy="24" r="2.6" fill="#bfe9ff"/>
+  <circle cx="48" cy="49" r="2.2" fill="#bfe9ff"/>
+
+  <!-- Metade superior esquerda da bola cortada -->
+  <g transform="translate(27, 27) rotate(-45)">
+    <g clip-path="url(#halfTop)">
+      <circle cx="0" cy="0" r="19" fill="url(#ballOuter)" stroke="#eef6ff" stroke-width="2.4"/>
+      <path d="M0 -11 L3.4 -3.4 L11 0 L3.4 3.4 L0 11 L-3.4 3.4 L-11 0 L-3.4 -3.4 Z" fill="#184b8c"/>
+    </g>
+    <line x1="-19" y1="0" x2="19" y2="0" stroke="#ffffff" stroke-width="2"/>
+  </g>
+
+  <!-- Metade inferior direita da bola cortada com miolo azul exposto -->
+  <g transform="translate(37, 37) rotate(-45)">
+    <g clip-path="url(#halfBottom)">
+      <circle cx="0" cy="0" r="19" fill="url(#ballOuter)" stroke="#eef6ff" stroke-width="2.4"/>
+      <circle cx="0" cy="0" r="14.5" fill="url(#cutFace)"/>
+      <path d="M0 -9 L2.8 -2.8 L9 0 L2.8 2.8 L0 9 L-2.8 2.8 L-9 0 L-2.8 -2.8 Z" fill="#ffffff" opacity="0.9"/>
+    </g>
+    <line x1="-19" y1="0" x2="19" y2="0" stroke="#ffffff" stroke-width="2"/>
+  </g>
+
+  <!-- Lâmina diagonal branca cortando a bola ao meio -->
+  <path d="M9 55 L46 12 L56 8 L52 18 L14 55 Z" fill="url(#blade)"/>
+  <path d="M11 54 L47 13 L55 9" fill="none" stroke="#0b224a" stroke-width="1.2" opacity="0.45"/>
 </svg>
