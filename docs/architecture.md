@@ -59,7 +59,8 @@ React controla apenas telas e estados discretos; toda lógica de sensores, matem
 | `core/protocol.ts` | Núcleo | Contratos TypeScript espelhados do Rust, codec binário `DataView` de 24 bytes e validação de URLs/fragmentos de convite. |
 | `core/quaternion.ts` | Núcleo | Conversão intrínseca W3C `Z-X'-Y''` para quaternion unitário, correção de ângulo da tela, rotação relativa, SLERP e conversão para `matrix3d` CSS. |
 | `core/qr.ts` | Núcleo | Geração 100% local do QR Code em path SVG vetorial via `uqr` (sem serviço externo). |
-| `services/sensors.ts` | Serviços | Solicitação de `DeviceOrientationEvent.requestPermission()` no gesto do usuário, calibração neutra, recalibração em rotação de tela e watchdog de ausência de eventos. |
+| `services/sensors.ts` | Serviços | Solicitação de `DeviceOrientationEvent.requestPermission()` no gesto do usuário, orientação real pela gravidade (pitch/roll absolutos + calibração apenas em rumo horizontal `yaw`), recalibração em rotação de tela e watchdog de ausência de eventos. |
+| `lib/liquid-glass/` | UI óptica | Pacote drop-in autônomo (`GlassCard`, `GlassButton`, borda squircle WebGL 2 compartilhada, brilho radial de toque e degradação `full`/`lite`/`css` para máquinas antigas). |
 | `services/transport.ts` | Serviços | Configuração STUN, backoff exponencial com jitter, `PoseTransmitter` com limite de taxa (30 Hz direto / 20 Hz WSS) e descarte sob congestionamento (`bufferedAmount`). |
 | `services/hostSession.ts` | Serviços | Máquina de sessão do host: criação/renovação de sala, timer de convite, verificação 2FA, oferta WebRTC, fallback WSS e watchdog do DataChannel. |
 | `services/controllerSession.ts` | Serviços | Máquina de sessão do controle: consumo de convite único, fluxo Print 1 (`Allow`) -> Print 2 (`Verification Code`), resposta WebRTC, keepalive e encerramento imediato (`BYE`). |

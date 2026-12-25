@@ -1,8 +1,7 @@
 import type { Quaternion } from '../core/protocol';
 import {
+  buildGravityAlignedBaseInverse,
   computeRelativeQuaternion,
-  conjugateQuaternion,
-  IDENTITY_QUAT,
   readScreenAngle,
   toCorrectedWorldQuaternion,
 } from '../core/quaternion';
@@ -76,8 +75,9 @@ export class OrientationSensor {
 
   recalibrate(): void {
     if (this.lastWorld) {
-      this.neutralInv = conjugateQuaternion(this.lastWorld);
-      this.onPose?.(IDENTITY_QUAT);
+      // Realinha apenas o rumo horizontal (yaw), mantendo o ângulo real de inclinação (gravidade).
+      this.neutralInv = buildGravityAlignedBaseInverse(this.lastWorld);
+      this.onPose?.(computeRelativeQuaternion(this.neutralInv, this.lastWorld));
     } else {
       this.neutralInv = null;
     }
@@ -162,12 +162,10 @@ export class OrientationSensor {
     }
 
     if (!this.neutralInv) {
-      this.neutralInv = conjugateQuaternion(world);
-      this.onPose?.(IDENTITY_QUAT);
-      return;
+      this.neutralInv = buildGravityAlignedBaseInverse(world);
     }
 
-    const relative = computeRelativeQuaternion(this.neutralInv, world);
-    this.onPose?.(relative);
+    const aligned = computeRelativeQuaternion(this.neutralInv, world);
+    this.onPose?.(aligned);
   };
 }

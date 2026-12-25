@@ -77,6 +77,46 @@ export function toCorrectedWorldQuaternion(
   return normalizeQuaternion(multiplyQuaternions(qDevice, qScreen));
 }
 
+// Rotação fixa Rx(-90°) que alinha o referencial da Terra (Z para cima) ao referencial da tela (Y para cima).
+const SQRT1_2 = Math.SQRT1_2;
+const EARTH_TO_SCREEN_QUAT: Quaternion = { x: -SQRT1_2, y: 0, z: 0, w: SQRT1_2 };
+
+// Extrai apenas o rumo horizontal (yaw em torno de +Z da Terra) sem singularidade,
+// funcionando com o celular em pé, inclinado a 60°, de lado, deitado ou virado para baixo.
+export function extractWorldYawRad(world: Quaternion): number {
+  const { x, y, z, w } = world;
+  // Coluna 2 (topo do aparelho +Y_d no referencial da Terra) e Coluna 3 (normal da tela +Z_d).
+  const vyX = 2 * (x * y - w * z);
+  const vyY = 1 - 2 * (x * x + z * z);
+
+  const vzX = 2 * (x * z + w * y);
+  const vzY = 2 * (y * z - w * x);
+  const vzZ = 1 - 2 * (x * x + y * y);
+
+  const horizZ = Math.hypot(vzX, vzY);
+  if (horizZ >= 0.35) {
+    // Quando a tela não está quase horizontal, -vZ aponta para a frente do usuário (+Y da Terra).
+    return Math.atan2(vzX, -vzY);
+  }
+  // Quando o aparelho está quase deitado (para cima ou para baixo), o eixo do topo (+vY / -vY) define o rumo.
+  const sign = vzZ >= 0 ? 1 : -1;
+  return Math.atan2(-sign * vyX, sign * vyY);
+}
+
+// Constrói a inversa de alinhamento apenas em yaw (Rx(-90°) * Rz(-yaw0)),
+// preservando a inclinação física real (pitch e roll relativos à gravidade).
+export function buildGravityAlignedBaseInverse(world: Quaternion): Quaternion {
+  const yawRad = extractWorldYawRad(world);
+  const halfNegYaw = -yawRad * 0.5;
+  const invYaw: Quaternion = {
+    x: 0,
+    y: 0,
+    z: Math.sin(halfNegYaw),
+    w: Math.cos(halfNegYaw),
+  };
+  return normalizeQuaternion(multiplyQuaternions(EARTH_TO_SCREEN_QUAT, invYaw));
+}
+
 export function computeRelativeQuaternion(
   neutralInverse: Quaternion,
   currentWorld: Quaternion,

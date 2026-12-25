@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import motionEmblem from '../assets/motion-emblem.png';
 import type { ParsedInvite } from '../core/protocol';
 import { parseInviteFragment } from '../core/protocol';
+import { GlassButton, GlassCard } from '../lib/liquid-glass';
 import type { ControllerUiState } from '../services/controllerSession';
 import { ControllerTransport } from '../services/controllerSession';
 import { CountdownRing } from './CountdownRing';
@@ -164,8 +165,9 @@ export function ControllerView() {
 
       {uiState.kind === 'missing_invite' ? (
         <section className="scan-start" aria-live="polite">
-          <button
-            type="button"
+          <GlassButton
+            variant="secondary"
+            radius={26}
             className="scan-square-btn"
             onClick={handleOpenScanner}
             aria-label="Open camera to scan QR code"
@@ -217,7 +219,7 @@ export function ControllerView() {
               <rect x="29" y="36" width="4" height="4" rx="1" fill="#ffffff" />
               <rect x="36" y="36" width="4" height="4" rx="1" fill="#ffffff" />
             </svg>
-          </button>
+          </GlassButton>
 
           <div className="card-header">
             <h1 className="card-title">Scan QR Code</h1>
@@ -227,16 +229,16 @@ export function ControllerView() {
       ) : null}
 
       {uiState.kind === 'connecting' ? (
-        <section className="apple-card apple-card-mobile" aria-live="polite">
+        <GlassCard className="apple-card apple-card-mobile" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Connecting</h1>
             <p className="card-body">Preparing secure pairing…</p>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'verification_code' && !uiState.dismissed ? (
-        <section className="apple-card apple-card-mobile" aria-live="polite">
+        <GlassCard className="apple-card apple-card-mobile" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Verification Code</h1>
             <p className="card-body">Enter this verification code on your computer to pair.</p>
@@ -255,15 +257,15 @@ export function ControllerView() {
           <p className="card-footnote">Do not share this code with anyone.</p>
 
           <div className="card-actions card-actions-single">
-            <button type="button" className="btn btn-primary" onClick={handleDismissCode}>
+            <GlassButton variant="primary" className="btn" onClick={handleDismissCode}>
               OK
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'verification_code' && uiState.dismissed ? (
-        <section className="apple-card apple-card-mobile" aria-live="polite">
+        <GlassCard className="apple-card apple-card-mobile" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Waiting for Computer</h1>
             <p className="card-body">
@@ -272,18 +274,18 @@ export function ControllerView() {
           </div>
 
           <div className="card-actions">
-            <button type="button" className="btn btn-secondary" onClick={handleDeclinePairing}>
+            <GlassButton variant="secondary" className="btn" onClick={handleDeclinePairing}>
               Cancel
-            </button>
-            <button type="button" className="btn btn-primary" onClick={handleShowCode}>
+            </GlassButton>
+            <GlassButton variant="primary" className="btn" onClick={handleShowCode}>
               Show Code
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'needs_motion' ? (
-        <section className="apple-card apple-card-mobile" aria-live="polite">
+        <GlassCard className="apple-card apple-card-mobile" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Motion Control Requested</h1>
             <p className="card-body">
@@ -307,66 +309,66 @@ export function ControllerView() {
           ) : null}
 
           <div className="card-actions">
-            <button type="button" className="btn btn-secondary" onClick={handleDisconnect}>
+            <GlassButton variant="secondary" className="btn" onClick={handleDisconnect}>
               Do Not Allow
-            </button>
-            <button type="button" className="btn btn-primary" onClick={handleActivateMotion}>
+            </GlassButton>
+            <GlassButton variant="primary" className="btn" onClick={handleActivateMotion}>
               Allow
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'linking' ? (
-        <section className="apple-card apple-card-mobile" aria-live="polite">
+        <GlassCard className="apple-card apple-card-mobile" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Connecting</h1>
             <p className="card-body">Opening the motion link with your computer…</p>
           </div>
 
           <div className="card-actions card-actions-single">
-            <button type="button" className="btn btn-secondary" onClick={handleDisconnect}>
+            <GlassButton variant="secondary" className="btn" onClick={handleDisconnect}>
               Disconnect
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'queued' ? (
-        <section className="apple-card apple-card-mobile" aria-live="polite">
+        <GlassCard className="apple-card apple-card-mobile" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Queue Position {uiState.position}</h1>
             <p className="card-body">Waiting for a relay slot to open.</p>
           </div>
 
           <div className="card-actions card-actions-single">
-            <button type="button" className="btn btn-secondary" onClick={handleLeaveQueue}>
+            <GlassButton variant="secondary" className="btn" onClick={handleLeaveQueue}>
               Leave
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'relay_full' ? (
-        <section className="apple-card apple-card-mobile" aria-live="polite">
+        <GlassCard className="apple-card apple-card-mobile" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Relay Queue Full</h1>
             <p className="card-body">Try again in a moment or disconnect.</p>
           </div>
 
           <div className="card-actions">
-            <button type="button" className="btn btn-secondary" onClick={handleDisconnect}>
+            <GlassButton variant="secondary" className="btn" onClick={handleDisconnect}>
               Disconnect
-            </button>
-            <button type="button" className="btn btn-primary" onClick={handleRejoinQueue}>
+            </GlassButton>
+            <GlassButton variant="primary" className="btn" onClick={handleRejoinQueue}>
               Try Again
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'active' ? (
-        <section className="apple-card apple-card-mobile" aria-live="polite">
+        <GlassCard className="apple-card apple-card-mobile" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Motion Active</h1>
             <p className="card-body">Tilt your iPhone to control movement.</p>
@@ -378,18 +380,18 @@ export function ControllerView() {
           {uiState.notice ? <output className="card-feedback">{uiState.notice}</output> : null}
 
           <div className="card-actions">
-            <button type="button" className="btn btn-secondary" onClick={handleDisconnect}>
+            <GlassButton variant="secondary" className="btn" onClick={handleDisconnect}>
               Disconnect
-            </button>
-            <button type="button" className="btn btn-primary" onClick={handleRecalibrate}>
+            </GlassButton>
+            <GlassButton variant="primary" className="btn" onClick={handleRecalibrate}>
               Recalibrate
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'turn_ended' ? (
-        <section className="apple-card apple-card-mobile" aria-live="polite">
+        <GlassCard className="apple-card apple-card-mobile" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Relay Turn Ended</h1>
             <p className="card-body">
@@ -400,52 +402,52 @@ export function ControllerView() {
           </div>
 
           <div className="card-actions">
-            <button type="button" className="btn btn-secondary" onClick={handleDisconnect}>
+            <GlassButton variant="secondary" className="btn" onClick={handleDisconnect}>
               Disconnect
-            </button>
-            <button type="button" className="btn btn-primary" onClick={handleRejoinQueue}>
+            </GlassButton>
+            <GlassButton variant="primary" className="btn" onClick={handleRejoinQueue}>
               Rejoin Queue
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'invite_expired' ? (
-        <section className="apple-card apple-card-mobile" aria-live="polite">
+        <GlassCard className="apple-card apple-card-mobile" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Invite Expired</h1>
             <p className="card-body">Scan a new QR code on your computer.</p>
           </div>
 
           <div className="card-actions card-actions-single">
-            <button type="button" className="btn btn-primary" onClick={handleOpenScanner}>
+            <GlassButton variant="primary" className="btn" onClick={handleOpenScanner}>
               Scan New QR
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'ended' ? (
-        <section className="apple-card apple-card-mobile" aria-live="polite">
+        <GlassCard className="apple-card apple-card-mobile" aria-live="polite">
           <h1 className="card-title">{uiState.title}</h1>
           <CountdownRing seconds={3} onComplete={handleReturnToStart} />
           <p className="card-body">Returning to scanner</p>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'unavailable' ? (
-        <section className="apple-card apple-card-mobile" aria-live="polite">
+        <GlassCard className="apple-card apple-card-mobile" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Could Not Connect</h1>
             <p className="card-body">Check your connection and scan a fresh QR code.</p>
           </div>
 
           <div className="card-actions card-actions-single">
-            <button type="button" className="btn btn-primary" onClick={handleOpenScanner}>
+            <GlassButton variant="primary" className="btn" onClick={handleOpenScanner}>
               Scan New QR
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
     </main>
   );

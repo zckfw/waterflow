@@ -63,7 +63,7 @@ body,
   margin-block: auto;
 }
 
-/* Cartão escuro padronizado (384px no desktop, 336px no iPhone). */
+/* Cartão escuro padronizado com superfície Liquid Glass (384px no desktop, 336px no iPhone). */
 .apple-card {
   width: 100%;
   display: flex;
@@ -73,8 +73,6 @@ body,
   gap: 20px;
   padding: 28px 24px 24px;
   border-radius: 28px;
-  background: var(--bg-card);
-  border: 1px solid var(--stroke-card);
   box-shadow: var(--shadow-card);
   animation: surface-enter 280ms var(--ease-out-expo) both;
 }
@@ -155,7 +153,6 @@ body,
   height: 48px;
   padding: 0 18px;
   border-radius: 999px;
-  border: 0;
   font-family: var(--font-sans);
   font-size: 1rem;
   font-weight: 600;
@@ -166,16 +163,7 @@ body,
   -webkit-tap-highlight-color: transparent;
   transition:
     background-color 160ms var(--ease-out-expo),
-    transform 160ms var(--ease-out-expo),
     opacity 160ms var(--ease-out-expo);
-}
-
-.btn-secondary {
-  background: var(--bg-secondary);
-}
-
-.btn-primary {
-  background: var(--accent-primary);
 }
 
 .btn:disabled {
@@ -188,7 +176,7 @@ body,
   outline-offset: 3px;
 }
 
-.btn:active:not(:disabled) {
+.btn[data-glass-tier="css"]:active:not(:disabled) {
   transform: scale(0.98);
 }
 
@@ -433,8 +421,6 @@ body,
   width: 108px;
   height: 108px;
   border-radius: 26px;
-  background: var(--bg-card);
-  border: 1px solid var(--stroke-card);
   box-shadow: var(--shadow-card);
   display: flex;
   align-items: center;
@@ -442,9 +428,7 @@ body,
   cursor: pointer;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
-  transition:
-    background-color 160ms var(--ease-out-expo),
-    transform 160ms var(--ease-out-expo);
+  transition: background-color 160ms var(--ease-out-expo);
 }
 
 .scan-square-btn:focus-visible {
@@ -452,7 +436,7 @@ body,
   outline-offset: 4px;
 }
 
-.scan-square-btn:active {
+.scan-square-btn[data-glass-tier="css"]:active {
   transform: scale(0.96);
 }
 
@@ -589,8 +573,6 @@ body,
   padding: 10px 18px;
   font-size: 0.875rem;
   color: var(--ink-primary);
-  background: var(--bg-card);
-  border: 1px solid var(--stroke-card);
   border-radius: 999px;
 }
 
@@ -736,20 +718,8 @@ body,
 }
 
 @media (hover: hover) {
-  .btn-secondary:hover:not(:disabled) {
-    background: var(--bg-secondary-hover);
-  }
-
-  .btn-primary:hover:not(:disabled) {
-    background: var(--accent-primary-hover);
-  }
-
   .qr-reload-btn:hover .qr-reload-circle {
     background: var(--accent-primary-hover);
-  }
-
-  .scan-square-btn:hover {
-    background: var(--bg-secondary);
   }
 }
 

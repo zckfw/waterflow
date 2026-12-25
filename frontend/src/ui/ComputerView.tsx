@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Quaternion } from '../core/protocol';
 import { IDENTITY_QUAT } from '../core/quaternion';
+import { GlassButton, GlassCard } from '../lib/liquid-glass';
 import type { HostUiState } from '../services/hostSession';
 import { HostTransport } from '../services/hostSession';
 import { Phone3DAnimator } from '../services/phone3d';
@@ -167,9 +168,16 @@ export function ComputerView() {
       <main className="viewport viewport-stage">
         <PhoneBox3D animator={animatorRef.current} initialPose={initialPoseRef.current} />
         {uiState.turnWarningSec !== null ? (
-          <output className="ephemeral-notice" aria-live="polite">
+          <GlassCard
+            as="output"
+            variant="frosted"
+            radius={999}
+            interactive={false}
+            className="ephemeral-notice"
+            aria-live="polite"
+          >
             Relay turn ends in {uiState.turnWarningSec}s
-          </output>
+          </GlassCard>
         ) : null}
       </main>
     );
@@ -198,7 +206,7 @@ export function ComputerView() {
       ) : null}
 
       {uiState.kind === 'confirming_pair' ? (
-        <section className="apple-card apple-card-desktop" aria-live="polite">
+        <GlassCard className="apple-card apple-card-desktop" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Confirm Pairing</h1>
             <p className="card-body">Enter the verification code shown on your iPhone.</p>
@@ -218,71 +226,71 @@ export function ComputerView() {
           ) : null}
 
           <div className="card-actions">
-            <button type="button" className="btn btn-secondary" onClick={handleCancelPair}>
+            <GlassButton variant="secondary" className="btn" onClick={handleCancelPair}>
               Cancel
-            </button>
-            <button
-              type="button"
-              className="btn btn-primary"
+            </GlassButton>
+            <GlassButton
+              variant="primary"
+              className="btn"
               onClick={handleResendCode}
               disabled={uiState.resendDisabled || uiState.submitting}
             >
               Resend Code
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'paired_waiting_pose' ? (
-        <section className="apple-card apple-card-desktop" aria-live="polite">
+        <GlassCard className="apple-card apple-card-desktop" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Waiting for Movement</h1>
             <p className="card-body">Tilt your iPhone to begin.</p>
           </div>
 
           <div className="card-actions card-actions-single">
-            <button type="button" className="btn btn-secondary" onClick={handleRenewQr}>
+            <GlassButton variant="secondary" className="btn" onClick={handleRenewQr}>
               Cancel
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'queued' ? (
-        <section className="apple-card apple-card-desktop" aria-live="polite">
+        <GlassCard className="apple-card apple-card-desktop" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Queue Position {uiState.position}</h1>
             <p className="card-body">Waiting for a relay slot to open.</p>
           </div>
 
           <div className="card-actions card-actions-single">
-            <button type="button" className="btn btn-secondary" onClick={handleLeaveQueue}>
+            <GlassButton variant="secondary" className="btn" onClick={handleLeaveQueue}>
               Leave
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'relay_full' ? (
-        <section className="apple-card apple-card-desktop" aria-live="polite">
+        <GlassCard className="apple-card apple-card-desktop" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Relay Queue Full</h1>
             <p className="card-body">Try again in a moment or start a new QR code.</p>
           </div>
 
           <div className="card-actions">
-            <button type="button" className="btn btn-secondary" onClick={handleRenewQr}>
+            <GlassButton variant="secondary" className="btn" onClick={handleRenewQr}>
               New QR
-            </button>
-            <button type="button" className="btn btn-primary" onClick={handleRejoinQueue}>
+            </GlassButton>
+            <GlassButton variant="primary" className="btn" onClick={handleRejoinQueue}>
               Try Again
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'turn_ended' ? (
-        <section className="apple-card apple-card-desktop" aria-live="polite">
+        <GlassCard className="apple-card apple-card-desktop" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Relay Turn Ended</h1>
             <p className="card-body">
@@ -293,26 +301,26 @@ export function ComputerView() {
           </div>
 
           <div className="card-actions">
-            <button type="button" className="btn btn-secondary" onClick={handleRenewQr}>
+            <GlassButton variant="secondary" className="btn" onClick={handleRenewQr}>
               New QR
-            </button>
-            <button type="button" className="btn btn-primary" onClick={handleRejoinQueue}>
+            </GlassButton>
+            <GlassButton variant="primary" className="btn" onClick={handleRejoinQueue}>
               Rejoin Queue
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'session_ended' ? (
-        <section className="apple-card apple-card-desktop" aria-live="polite">
+        <GlassCard className="apple-card apple-card-desktop" aria-live="polite">
           <h1 className="card-title">{uiState.title}</h1>
           <CountdownRing seconds={3} onComplete={handleRenewQr} />
           <p className="card-body">Returning to QR code</p>
-        </section>
+        </GlassCard>
       ) : null}
 
       {uiState.kind === 'unavailable' ? (
-        <section className="apple-card apple-card-desktop" aria-live="polite">
+        <GlassCard className="apple-card apple-card-desktop" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Could Not Connect</h1>
             <p className="card-body">
@@ -323,16 +331,16 @@ export function ComputerView() {
           </div>
 
           <div className="card-actions card-actions-single">
-            <button
-              type="button"
-              className="btn btn-primary"
+            <GlassButton
+              variant="primary"
+              className="btn"
               onClick={handleRetryConnect}
               disabled={retryCountdown > 0}
             >
               Try Again
-            </button>
+            </GlassButton>
           </div>
-        </section>
+        </GlassCard>
       ) : null}
     </main>
   );

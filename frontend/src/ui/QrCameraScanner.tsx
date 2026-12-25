@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ParsedInvite } from '../core/protocol';
 import { parseInviteUrl } from '../core/protocol';
+import { GlassButton } from '../lib/liquid-glass';
 
 interface QrCameraScannerProps {
   onScan: (invite: ParsedInvite) => void;
@@ -280,18 +281,18 @@ export function QrCameraScanner({ onScan, onCancel }: QrCameraScannerProps) {
 
         {showFallback ? (
           <div className="scanner-actions">
-            <button type="button" className="btn btn-secondary" onClick={handleCancel}>
+            <GlassButton variant="secondary" className="btn" onClick={handleCancel}>
               Cancel
-            </button>
-            <button type="button" className="btn btn-primary" onClick={handleRetry}>
+            </GlassButton>
+            <GlassButton variant="primary" className="btn" onClick={handleRetry}>
               {status.kind === 'paused' ? 'Resume' : 'Try Again'}
-            </button>
+            </GlassButton>
           </div>
         ) : (
           <div className="scanner-actions scanner-actions-single">
-            <button type="button" className="btn btn-secondary" onClick={handleCancel}>
+            <GlassButton variant="secondary" className="btn" onClick={handleCancel}>
               Cancel
-            </button>
+            </GlassButton>
           </div>
         )}
       </div>
