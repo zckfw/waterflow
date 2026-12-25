@@ -151,7 +151,7 @@ impl RelayQueueState {
         });
         let position = self.waiting.len();
 
-        // Turn limit activates only while rooms are waiting.
+        // O limite de 5 minutos só passa a contar quando existe fila de espera.
         for slot in &mut self.active {
             if slot.turn_expires_at_ms.is_none() {
                 slot.turn_expires_at_ms = Some(now_ms.saturating_add(cfg.turn_limit_ms));

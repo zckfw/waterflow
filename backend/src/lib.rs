@@ -22,12 +22,11 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
 #[cfg(test)]
 mod tests {
     use crate::domain::protocol::{PosePacket, PACKET_TYPE_POSE, PROTOCOL_VERSION};
-
     use crate::domain::queue::{EnqueueOutcome, QueueConfig, RelayQueueState};
     use crate::domain::room::{PairDecisionResult, PeerRole, RoomError, RoomState};
 
     #[test]
-    fn pareamento_convite_unico_exige_confirmacao_e_bloqueia_reuso() {
+    fn pairing_single_invite_requires_confirmation_and_blocks_reuse() {
         let now = 1_000_000u64;
         let mut room = RoomState::new(
             "room_alpha_1234567890".to_string(),
@@ -41,6 +40,7 @@ mod tests {
             .authenticate_host("host-1".to_string(), "host_secret_1234567890123456", now)
             .is_ok());
 
+        // Primeiro celular consome o convite e aguarda confirmação visual.
         assert!(room
             .authenticate_controller(
                 "ctrl-1".to_string(),
@@ -52,7 +52,7 @@ mod tests {
             )
             .is_ok());
 
-        // Before confirmation, no orientation frame is accepted.
+        // Antes da confirmação, nenhum pacote de orientação é aceito.
         let pose_bytes = PosePacket {
             version: PROTOCOL_VERSION,
             packet_type: PACKET_TYPE_POSE,
@@ -76,7 +76,7 @@ mod tests {
             Err(RoomError::NotPaired)
         );
 
-        // Reusing the same invite never authorizes a second phone.
+        // Reutilizar o mesmo convite nunca autoriza um segundo celular.
         assert_eq!(
             room.authenticate_controller(
                 "ctrl-2".to_string(),
@@ -89,7 +89,7 @@ mod tests {
             Err(RoomError::InviteConsumed)
         );
 
-        // Host confirms the pair; invite still cannot be reused afterward.
+        // Após confirmação do par, o convite continua bloqueado contra reuso.
         assert_eq!(
             room.decide_pair("host-1", true, now + 1_000),
             Ok(PairDecisionResult::Confirmed { route_gen: 1 })
@@ -108,7 +108,7 @@ mod tests {
     }
 
     #[test]
-    fn isolamento_pose_da_sala_a_so_vai_para_computador_autorizado_da_sala_a() {
+    fn isolation_room_a_pose_relays_only_to_authorized_room_a_host() {
         let now = 2_000_000u64;
         let mut room_a = RoomState::new(
             "room_A_123456789012345".to_string(),
@@ -188,6 +188,7 @@ mod tests {
             assert_eq!(t.host_conn_id, "host-A");
         }
 
+        // Uma pose da sala A é rejeitada pela sala B mesmo com troca de identificador.
         let mut seq_b = None;
         assert_eq!(
             room_b.authorize_relay_pose(
@@ -212,7 +213,7 @@ mod tests {
     }
 
     #[test]
-    fn fila_liberar_a_promove_b_uma_vez_e_c_fica_em_primeiro() {
+    fn queue_releasing_a_promotes_b_once_and_moves_c_to_first() {
         let now = 3_000_000u64;
         let cfg = QueueConfig {
             max_active: 1,
@@ -253,6 +254,7 @@ mod tests {
         assert!(!queue.is_active("room-A"));
         assert_eq!(queue.waiting_position("room-C"), Some(1));
 
+        // Liberar A novamente não promove B uma segunda vez nem altera C.
         let duplicate_release = queue.release("room-A", now + 150, &cfg);
         assert!(!duplicate_release.released);
         assert!(duplicate_release.promoted.is_none());

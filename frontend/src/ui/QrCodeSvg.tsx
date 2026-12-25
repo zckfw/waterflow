@@ -9,7 +9,7 @@ export function QrCodeSvg({ value }: QrCodeSvgProps) {
   const qr = useMemo(() => buildLocalQrSvg(value), [value]);
 
   return (
-    <div className="qr-frame" role="img" aria-label="QR para parear o iPhone com waterflow">
+    <div className="qr-frame" role="img" aria-label="QR code to pair your iPhone with waterflow">
       <svg
         className="qr-svg"
         viewBox={`0 0 ${qr.size} ${qr.size}`}

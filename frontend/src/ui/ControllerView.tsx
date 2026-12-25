@@ -5,9 +5,11 @@ import { ControllerTransport } from '../services/controllerSession';
 let sharedController: ControllerTransport | null = null;
 let sharedCtrlDisposeTimer: number | null = null;
 
-function acquireController(
-  onState: (state: ControllerUiState) => void,
-): { controller: ControllerTransport; isNew: boolean } {
+// Evita duplicar sessão ou listeners quando o React StrictMode remonta sincronamente.
+function acquireController(onState: (state: ControllerUiState) => void): {
+  controller: ControllerTransport;
+  isNew: boolean;
+} {
   if (sharedCtrlDisposeTimer !== null) {
     window.clearTimeout(sharedCtrlDisposeTimer);
     sharedCtrlDisposeTimer = null;
@@ -88,112 +90,158 @@ export function ControllerView() {
   }, []);
 
   return (
-    <main className="viewport viewport-centered">
+    <main className="viewport">
       {uiState.kind === 'missing_invite' ? (
-        <p className="status-text" role="status" aria-live="polite">
-          leia o QR no computador
-        </p>
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="brand-title">waterflow</h1>
+            <p className="lead-copy">Scan the QR code on your computer to start.</p>
+          </div>
+        </section>
       ) : null}
 
-      {uiState.kind === 'connecting' ? null : null}
-
       {uiState.kind === 'pairing' ? (
-        <section className="action-group" aria-live="polite">
-          <p className="pair-code" aria-label="Código de conferência">
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Confirm on computer</h1>
+            <p className="lead-copy">Match this code and accept the connection.</p>
+          </div>
+          <output className="pair-code" aria-label="Verification code">
             {uiState.code}
-          </p>
-          {uiState.notice ? <p className="status-text">{uiState.notice}</p> : null}
+          </output>
+          {uiState.notice ? <p className="notice-copy">{uiState.notice}</p> : null}
           {!uiState.motionEnabled ? (
             <button type="button" className="btn btn-primary" onClick={handleActivateMotion}>
-              ativar movimento
+              enable motion
             </button>
           ) : (
-            <p className="status-text">aguardando confirmação no computador</p>
+            <p className="hint-copy">Motion ready · waiting for computer confirmation</p>
           )}
         </section>
       ) : null}
 
       {uiState.kind === 'needs_motion' ? (
-        <section className="action-group" aria-live="polite">
-          {uiState.notice ? <p className="status-text">{uiState.notice}</p> : null}
-          <button type="button" className="btn btn-primary" onClick={handleActivateMotion}>
-            ativar movimento
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Enable motion</h1>
+            <p className="lead-copy">Allow motion sensor access to control the 3D phone.</p>
+          </div>
+          {uiState.notice ? <p className="notice-copy">{uiState.notice}</p> : null}
+          <div className="button-row">
+            <button type="button" className="btn btn-primary" onClick={handleActivateMotion}>
+              enable motion
+            </button>
+            <button type="button" className="btn" onClick={handleDisconnect}>
+              disconnect
+            </button>
+          </div>
+        </section>
+      ) : null}
+
+      {uiState.kind === 'linking' ? (
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Connecting…</h1>
+            <p className="lead-copy">Opening the live motion link with your computer.</p>
+          </div>
+          <button type="button" className="btn" onClick={handleDisconnect}>
+            disconnect
           </button>
         </section>
       ) : null}
 
       {uiState.kind === 'queued' ? (
-        <section className="action-group" aria-live="polite">
-          <p className="status-text">posição na fila: {uiState.position}</p>
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Queue position: {uiState.position}</h1>
+            <p className="lead-copy">Waiting for a relay slot to open.</p>
+          </div>
           <button type="button" className="btn" onClick={handleLeaveQueue}>
-            sair
+            leave
           </button>
         </section>
       ) : null}
 
       {uiState.kind === 'relay_full' ? (
-        <section className="action-group" aria-live="polite">
-          <p className="status-text">fila de retransmissão cheia</p>
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Relay queue is full</h1>
+            <p className="lead-copy">Try again in a moment or disconnect.</p>
+          </div>
           <div className="button-row">
             <button type="button" className="btn btn-primary" onClick={handleRejoinQueue}>
-              tentar novamente
+              try again
             </button>
             <button type="button" className="btn" onClick={handleDisconnect}>
-              desconectar
+              disconnect
             </button>
           </div>
         </section>
       ) : null}
 
       {uiState.kind === 'active' ? (
-        <section className="action-group" aria-live="polite">
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="brand-title">waterflow</h1>
+            <p className="lead-copy">Tilt your iPhone to rotate the 3D phone.</p>
+          </div>
           {uiState.turnWarningSec !== null ? (
-            <p className="status-text">
-              turno de retransmissão encerra em {uiState.turnWarningSec}s
-            </p>
+            <p className="notice-copy">Relay turn ends in {uiState.turnWarningSec}s</p>
           ) : null}
-          {uiState.notice ? <p className="status-text">{uiState.notice}</p> : null}
+          {uiState.notice ? <p className="notice-copy">{uiState.notice}</p> : null}
           <div className="button-row">
             <button type="button" className="btn btn-primary" onClick={handleRecalibrate}>
-              recalibrar
+              recalibrate
             </button>
             <button type="button" className="btn" onClick={handleDisconnect}>
-              desconectar
+              disconnect
             </button>
           </div>
         </section>
       ) : null}
 
       {uiState.kind === 'turn_ended' ? (
-        <section className="action-group" aria-live="polite">
-          <p className="status-text">turno de retransmissão encerrado</p>
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Relay turn ended</h1>
+            <p className="lead-copy">Another session is waiting in the relay queue.</p>
+          </div>
           <div className="button-row">
             <button type="button" className="btn btn-primary" onClick={handleRejoinQueue}>
-              voltar ao fim da fila
+              rejoin queue
             </button>
             <button type="button" className="btn" onClick={handleDisconnect}>
-              desconectar
+              disconnect
             </button>
           </div>
         </section>
       ) : null}
 
       {uiState.kind === 'invite_expired' ? (
-        <p className="status-text" role="status" aria-live="polite">
-          convite expirado — leia um novo QR no computador
-        </p>
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Invite expired</h1>
+            <p className="lead-copy">Scan a new QR code on your computer.</p>
+          </div>
+        </section>
       ) : null}
 
       {uiState.kind === 'ended' ? (
-        <p className="status-text" role="status" aria-live="polite">
-          {uiState.message}
-        </p>
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">{uiState.message}</h1>
+            <p className="lead-copy">Scan a new QR code on your computer to reconnect.</p>
+          </div>
+        </section>
       ) : null}
 
       {uiState.kind === 'unavailable' ? (
-        <p className="status-text" role="status" aria-live="polite">
-          não foi possível conectar
-        </p>
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Could not connect</h1>
+            <p className="lead-copy">Check your connection and scan a fresh QR on your computer.</p>
+          </div>
+        </section>
       ) : null}
     </main>
   );

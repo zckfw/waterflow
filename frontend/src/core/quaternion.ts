@@ -31,10 +31,7 @@ export function multiplyQuaternions(a: Quaternion, b: Quaternion): Quaternion {
   };
 }
 
-/**
- * Intrinsic Z-X'-Y'' (alpha, beta, gamma) Euler conversion per W3C DeviceOrientation.
- * Computes q = q_z(alpha) * q_x(beta) * q_y(gamma).
- */
+// Conversão Euler intrínseca Z-X'-Y'' (alpha, beta, gamma) conforme especificação W3C.
 export function deviceEulerToQuaternion(
   alphaDeg: number,
   betaDeg: number,
@@ -94,6 +91,7 @@ export function slerpQuaternions(a: Quaternion, b: Quaternion, t: number): Quate
   let bz = b.z;
   let bw = b.w;
 
+  // Garante o menor arco para evitar giro completo de 360 graus.
   let dot = a.x * bx + a.y * by + a.z * bz + a.w * bw;
   if (dot < 0) {
     dot = -dot;
@@ -126,11 +124,7 @@ export function slerpQuaternions(a: Quaternion, b: Quaternion, t: number): Quate
   });
 }
 
-/**
- * Converts a right-handed device-frame quaternion (X right, Y up, Z out)
- * into CSS 3D column-major matrix3d (X right, Y down, Z out) via S * R * S
- * where S = diag(1, -1, 1), equivalent to q_css = (-qx, qy, -qz, qw).
- */
+// Converte quaternion do eixo do dispositivo (Y para cima) para CSS 3D (Y para baixo).
 export function quaternionToCssMatrix3d(q: Quaternion): string {
   const x = -q.x;
   const y = q.y;

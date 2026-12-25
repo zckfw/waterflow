@@ -3,16 +3,19 @@ import { isValidToken, parseServerMessage } from '../core/protocol';
 import type { SensorStatus } from './sensors';
 import { OrientationSensor } from './sensors';
 import {
+  backoffDelayMs,
+  buildWsUrl,
+  DC_BYE_FRAME,
+  DC_KEEPALIVE_FRAME,
   DC_KEEPALIVE_INTERVAL_MS,
   DIRECT_FALLBACK_TIMEOUT_MS,
   DISCONNECTED_GRACE_MS,
   MAX_TRANSIENT_RETRIES,
   PoseTransmitter,
   RTC_CONFIG,
-  WS_PING_INTERVAL_MS,
-  backoffDelayMs,
-  buildWsUrl,
   sendControlJson,
+  WS_CLOSE_FLUSH_DELAY_MS,
+  WS_PING_INTERVAL_MS,
 } from './transport';
 
 export interface ParsedInvite {
@@ -25,6 +28,7 @@ export type ControllerUiState =
   | { kind: 'connecting' }
   | { kind: 'pairing'; code: string; motionEnabled: boolean; notice: string | null }
   | { kind: 'needs_motion'; notice: string | null }
+  | { kind: 'linking' }
   | { kind: 'queued'; position: number }
   | { kind: 'relay_full' }
   | { kind: 'active'; turnWarningSec: number | null; notice: string | null }
@@ -35,6 +39,7 @@ export type ControllerUiState =
 
 let cachedInvite: ParsedInvite | null | undefined;
 
+// Lê e limpa o fragmento da URL uma única vez, mantendo o convite apenas em memória.
 export function consumeInviteFromHashOnce(): ParsedInvite | null {
   if (cachedInvite !== undefined) {
     return cachedInvite;
@@ -89,6 +94,7 @@ export class ControllerTransport {
   private dcKeepaliveTimerId: number | null = null;
 
   private paired = false;
+  private channelReady = false;
   private queuedPosition: number | null = null;
   private activeRoute: RouteMode = 'none';
   private activeRouteGen = 0;
@@ -133,10 +139,7 @@ export class ControllerTransport {
     this.openWebSocket();
   }
 
-  /**
-   * Must be invoked directly from the button click handler so iOS Safari/Chrome
-   * honors DeviceOrientationEvent.requestPermission() inside the user gesture.
-   */
+  // Deve ser chamado direto no clique para o iOS aceitar requestPermission no gesto.
   async activateMotionFromGesture(): Promise<void> {
     const perm = await this.sensor.requestPermissionFromGesture();
     if (this.disposed) {
@@ -148,8 +151,8 @@ export class ControllerTransport {
       this.sensorReady = false;
       this.sensorNotice =
         perm.reason === 'unsupported'
-          ? 'sensores de orientação indisponíveis neste navegador'
-          : 'permissão de movimento negada — permita o acesso e tente novamente';
+          ? 'Orientation sensors are unavailable in this browser.'
+          : 'Motion permission was denied. Allow access and try again.';
       this.syncUiState();
       return;
     }
@@ -174,7 +177,7 @@ export class ControllerTransport {
       return;
     }
     sendControlJson(this.ws, { type: 'relay_leave' });
-    this.stopAllAndEnd('sessão encerrada');
+    this.stopAllAndEnd('Session ended.', true);
   }
 
   rejoinQueue(): void {
@@ -189,8 +192,10 @@ export class ControllerTransport {
     if (this.disposed) {
       return;
     }
+    // Envia BYE pelo DataChannel e disconnect pelo WSS com breve janela de flush no iOS.
+    this.sendDcBye();
     sendControlJson(this.ws, { type: 'disconnect' });
-    this.stopAllAndEnd('desconectado');
+    this.stopAllAndEnd('Disconnected.', true);
   }
 
   dispose(): void {
@@ -199,21 +204,32 @@ export class ControllerTransport {
     }
     this.disposed = true;
     if (this.paired) {
+      this.sendDcBye();
       sendControlJson(this.ws, { type: 'disconnect' });
     }
     this.sensor.stop();
     this.transmitter.stop();
     this.closeWebRtc();
-    this.closeWebSocket();
+    this.closeWebSocket(false);
     this.inviteSecret = null;
     this.controllerSecret = null;
+  }
+
+  private sendDcBye(): void {
+    if (this.dc && this.dc.readyState === 'open') {
+      try {
+        this.dc.send(DC_BYE_FRAME);
+      } catch {
+        // Ignora erro se o canal já estiver fechando.
+      }
+    }
   }
 
   private openWebSocket(): void {
     if (this.disposed || !this.roomId) {
       return;
     }
-    this.closeWebSocket();
+    this.closeWebSocket(false);
 
     const ws = new WebSocket(buildWsUrl(this.roomId));
     ws.binaryType = 'arraybuffer';
@@ -224,20 +240,30 @@ export class ControllerTransport {
     this.ws = ws;
   }
 
-  private closeWebSocket(): void {
+  private closeWebSocket(flushFirst: boolean): void {
     this.clearWsTimers();
-    if (this.ws) {
-      const ws = this.ws;
-      this.ws = null;
-      ws.removeEventListener('open', this.handleWsOpen);
-      ws.removeEventListener('message', this.handleWsMessage);
-      ws.removeEventListener('close', this.handleWsClose);
-      ws.removeEventListener('error', this.handleWsError);
+    if (!this.ws) {
+      return;
+    }
+    const ws = this.ws;
+    this.ws = null;
+    ws.removeEventListener('open', this.handleWsOpen);
+    ws.removeEventListener('message', this.handleWsMessage);
+    ws.removeEventListener('close', this.handleWsClose);
+    ws.removeEventListener('error', this.handleWsError);
+
+    const doClose = (): void => {
       try {
-        ws.close(1000, 'cleanup');
+        ws.close(1000, 'disconnect');
       } catch {
-        // Ignore close errors.
+        // Ignora erro de fechamento.
       }
+    };
+
+    if (flushFirst && ws.readyState === WebSocket.OPEN) {
+      window.setTimeout(doClose, WS_CLOSE_FLUSH_DELAY_MS);
+    } else {
+      doClose();
     }
   }
 
@@ -265,14 +291,14 @@ export class ControllerTransport {
       });
     } else if (this.inviteSecret) {
       const invite = this.inviteSecret;
-      // Never reuse consumed invite on subsequent attempts.
+      // Nunca reutiliza um convite já consumido em tentativas futuras.
       this.inviteSecret = null;
       sendControlJson(this.ws, {
         type: 'auth_controller',
         invite_secret: invite,
       });
     } else {
-      this.stopAllAndEnd('leia um novo QR no computador');
+      this.stopAllAndEnd('Scan a new QR on your computer.', false);
       return;
     }
 
@@ -285,13 +311,13 @@ export class ControllerTransport {
       try {
         this.ws.send('ping');
       } catch {
-        // Handled on close.
+        // Fechamento tratado pelo listener de close.
       }
     }
   };
 
   private readonly handleWsError = (): void => {
-    // Handled on close.
+    // Fechamento tratado pelo listener de close.
   };
 
   private readonly handleWsClose = (event: CloseEvent): void => {
@@ -314,13 +340,13 @@ export class ControllerTransport {
       return;
     }
 
-    // Preserve healthy direct WebRTC route if only signaling drops.
+    // Preserva a rota WebRTC direta se apenas a sinalização cair.
     if (this.controllerSecret && this.wsReconnectAttempt < MAX_TRANSIENT_RETRIES) {
       this.wsReconnectAttempt += 1;
       const delay = backoffDelayMs(this.wsReconnectAttempt);
       this.wsReconnectTimerId = window.setTimeout(this.handleWsReconnectTimer, delay);
     } else if (!directHealthy) {
-      this.stopAllAndEnd('conexão encerrada');
+      this.stopAllAndEnd('Connection closed.', false);
     }
   };
 
@@ -353,6 +379,7 @@ export class ControllerTransport {
 
       case 'pair_confirmed': {
         this.paired = true;
+        this.channelReady = false;
         this.queuedPosition = null;
         this.activeRoute = msg.route;
         this.activeRouteGen = msg.route_gen;
@@ -369,8 +396,9 @@ export class ControllerTransport {
       case 'pair_rejected': {
         this.stopAllAndEnd(
           msg.reason === 'expired'
-            ? 'pareamento expirado — leia um novo QR no computador'
-            : 'pareamento recusado no computador',
+            ? 'Pairing expired. Scan a new QR on your computer.'
+            : 'Pairing was declined on your computer.',
+          false,
         );
         break;
       }
@@ -400,9 +428,15 @@ export class ControllerTransport {
           this.clearDirectFallbackTimer();
           this.clearDisconnectGraceTimer();
           this.closeWebRtc();
+          this.channelReady = this.ws !== null && this.ws.readyState === WebSocket.OPEN;
+        } else if (msg.route === 'direct') {
+          this.channelReady = this.dc !== null && this.dc.readyState === 'open';
+        } else {
+          this.channelReady = false;
         }
+
         this.transmitter.configure(this.activeRoute, this.activeRouteGen, this.dc, this.ws);
-        if (this.sensorReady && this.latestPose) {
+        if (this.channelReady && this.sensorReady && this.latestPose) {
           this.transmitter.push(this.latestPose);
         }
         this.syncUiState();
@@ -410,6 +444,7 @@ export class ControllerTransport {
       }
 
       case 'relay_queued': {
+        this.channelReady = false;
         this.queuedPosition = msg.position;
         this.transmitter.configure('none', 0, null, null);
         this.emitState({ kind: 'queued', position: msg.position });
@@ -417,6 +452,7 @@ export class ControllerTransport {
       }
 
       case 'relay_full': {
+        this.channelReady = false;
         this.relayRequested = false;
         this.queuedPosition = null;
         this.transmitter.configure('none', 0, null, null);
@@ -431,6 +467,7 @@ export class ControllerTransport {
       }
 
       case 'relay_turn_ended': {
+        this.channelReady = false;
         this.activeRoute = 'none';
         this.relayRequested = false;
         this.transmitter.configure('none', 0, null, null);
@@ -439,7 +476,7 @@ export class ControllerTransport {
       }
 
       case 'session_ended': {
-        this.stopAllAndEnd('sessão encerrada');
+        this.stopAllAndEnd('Session ended.', false);
         break;
       }
 
@@ -448,7 +485,7 @@ export class ControllerTransport {
           this.sensor.stop();
           this.transmitter.stop();
           this.closeWebRtc();
-          this.closeWebSocket();
+          this.closeWebSocket(false);
           this.emitState({ kind: 'invite_expired' });
         } else if (msg.code === 'relay_unavailable') {
           this.relayRequested = false;
@@ -458,7 +495,7 @@ export class ControllerTransport {
           this.transmitter.stop();
           this.emitState({ kind: 'unavailable' });
         } else {
-          this.stopAllAndEnd('conexão encerrada');
+          this.stopAllAndEnd('Connection closed.', false);
         }
         break;
       }
@@ -523,7 +560,7 @@ export class ControllerTransport {
     try {
       await pc.addIceCandidate(candidate);
     } catch {
-      // Ignore invalid candidates.
+      // Ignora candidatos inválidos.
     }
   }
 
@@ -538,7 +575,7 @@ export class ControllerTransport {
       try {
         await pc.addIceCandidate(candidate);
       } catch {
-        // Ignore stale candidates.
+        // Ignora candidatos obsoletos.
       }
     }
   }
@@ -599,12 +636,14 @@ export class ControllerTransport {
     }
     this.clearDirectFallbackTimer();
     this.clearDisconnectGraceTimer();
+    this.channelReady = true;
     this.startDcKeepalive();
     this.transmitter.configure(this.activeRoute, this.activeRouteGen, this.dc, this.ws);
     sendControlJson(this.ws, { type: 'direct_ready' });
     if (this.sensorReady && this.latestPose) {
       this.transmitter.push(this.latestPose);
     }
+    this.syncUiState();
   };
 
   private readonly handleDataChannelClose = (): void => {
@@ -613,13 +652,15 @@ export class ControllerTransport {
       return;
     }
     if (this.activeRoute === 'direct') {
+      this.channelReady = false;
+      this.syncUiState();
       this.requestRelayFallback();
     }
   };
 
   private readonly handleDirectFallbackTimeout = (): void => {
     this.directFallbackTimerId = null;
-    if (!this.disposed && this.paired && (!this.dc || this.dc.readyState !== 'open')) {
+    if (!this.disposed && this.paired && this.dc?.readyState !== 'open') {
       this.requestRelayFallback();
     }
   };
@@ -633,7 +674,10 @@ export class ControllerTransport {
 
   private startDcKeepalive(): void {
     this.clearDcKeepalive();
-    this.dcKeepaliveTimerId = window.setInterval(this.handleDcKeepaliveTick, DC_KEEPALIVE_INTERVAL_MS);
+    this.dcKeepaliveTimerId = window.setInterval(
+      this.handleDcKeepaliveTick,
+      DC_KEEPALIVE_INTERVAL_MS,
+    );
   }
 
   private clearDcKeepalive(): void {
@@ -646,9 +690,9 @@ export class ControllerTransport {
   private readonly handleDcKeepaliveTick = (): void => {
     if (this.dc && this.dc.readyState === 'open' && this.dc.bufferedAmount === 0) {
       try {
-        this.dc.send(new Uint8Array([0]));
+        this.dc.send(DC_KEEPALIVE_FRAME);
       } catch {
-        // Ignore transient send error.
+        // Ignora erro transitório de keepalive.
       }
     }
   };
@@ -669,14 +713,19 @@ export class ControllerTransport {
           backoffDelayMs(this.wsReconnectAttempt),
         );
       } else {
-        this.stopAllAndEnd('conexão encerrada');
+        this.stopAllAndEnd('Connection closed.', false);
       }
     }
   }
 
   private readonly handleSensorPose = (pose: Quaternion): void => {
     this.latestPose = pose;
-    if (!this.paired || this.queuedPosition !== null || this.activeRoute === 'none') {
+    if (
+      !this.paired ||
+      !this.channelReady ||
+      this.queuedPosition !== null ||
+      this.activeRoute === 'none'
+    ) {
       return;
     }
     this.transmitter.push(pose);
@@ -686,16 +735,16 @@ export class ControllerTransport {
     if (status.kind === 'ready') {
       this.sensorReady = true;
       this.sensorNotice = null;
-      if (this.paired && this.latestPose && this.queuedPosition === null) {
+      if (this.paired && this.channelReady && this.latestPose && this.queuedPosition === null) {
         this.transmitter.push(this.latestPose);
       }
     } else if (status.kind === 'no_events') {
       this.sensorReady = false;
       this.motionEnabled = false;
       this.sensor.stop();
-      this.sensorNotice = 'nenhum dado de orientação recebido — tente ativar novamente em HTTPS';
+      this.sensorNotice = 'No orientation data received. Enable motion again over HTTPS.';
     } else if (status.kind === 'recalibrated_rotation') {
-      this.sensorNotice = 'base ajustada após girar a tela';
+      this.sensorNotice = 'Orientation re-anchored after screen rotation.';
     }
     this.syncUiState();
   };
@@ -728,6 +777,12 @@ export class ControllerTransport {
       return;
     }
 
+    // Só exibe recalibrate quando a rota e os sensores estão realmente ativos.
+    if (!this.channelReady || !this.sensorReady) {
+      this.emitState({ kind: 'linking' });
+      return;
+    }
+
     this.emitState({
       kind: 'active',
       turnWarningSec: this.turnWarningSec,
@@ -735,8 +790,9 @@ export class ControllerTransport {
     });
   }
 
-  private stopAllAndEnd(message: string): void {
+  private stopAllAndEnd(message: string, flushWs: boolean): void {
     this.paired = false;
+    this.channelReady = false;
     this.queuedPosition = null;
     this.activeRoute = 'none';
     this.activeRouteGen = 0;
@@ -748,7 +804,7 @@ export class ControllerTransport {
     this.clearDisconnectGraceTimer();
     this.clearDcKeepalive();
     this.closeWebRtc();
-    this.closeWebSocket();
+    this.closeWebSocket(flushWs);
     if (!this.disposed) {
       this.emitState({ kind: 'ended', message });
     }
@@ -780,7 +836,7 @@ export class ControllerTransport {
       try {
         dc.close();
       } catch {
-        // Ignore close errors.
+        // Ignora erro de fechamento.
       }
     }
     if (this.pc) {
@@ -792,7 +848,7 @@ export class ControllerTransport {
       try {
         pc.close();
       } catch {
-        // Ignore close errors.
+        // Ignora erro de fechamento.
       }
     }
   }

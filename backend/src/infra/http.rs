@@ -7,6 +7,7 @@ pub fn apply_api_headers(resp: Response) -> Result<Response> {
     for (k, v) in resp.headers().entries() {
         headers.set(&k, &v)?;
     }
+    // Respostas de sessão nunca devem ser armazenadas em cache ou embutidas em frames.
     headers.set("Cache-Control", "no-store")?;
     headers.set("X-Content-Type-Options", "nosniff")?;
     headers.set("Referrer-Policy", "no-referrer")?;

@@ -1,9 +1,11 @@
 use serde::{Deserialize, Serialize};
+
 use crate::domain::protocol::{constant_time_eq, PoseError, PosePacket, RouteMode};
 
 pub const DEFAULT_INVITE_TTL_MS: u64 = 120_000;
 pub const DEFAULT_CONFIRM_TTL_MS: u64 = 45_000;
 pub const DEFAULT_WS_AUTH_TTL_MS: u64 = 5_000;
+pub const PEER_RECONNECT_TTL_MS: u64 = 8_000;
 pub const IDLE_ROOM_TTL_MS: u64 = 1_800_000;
 pub const ENDED_ROOM_TTL_MS: u64 = 300_000;
 
@@ -46,6 +48,8 @@ pub struct RoomState {
     pub controller_secret: Option<String>,
     pub active_host_conn: Option<String>,
     pub active_controller_conn: Option<String>,
+    #[serde(default)]
+    pub peer_offline_since_ms: Option<u64>,
     pub route: RouteMode,
     pub route_gen: u16,
     pub relay_grant_id: Option<String>,
@@ -82,6 +86,32 @@ pub struct RelayTarget {
     pub seq: u32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DisconnectOutcome {
+    Ignore,
+    PreserveDirectSession,
+    EndSession {
+        notify_host: Option<String>,
+        notify_controller: Option<String>,
+        close_controller: bool,
+        reason: &'static str,
+        release_relay: bool,
+        pair_rejected: bool,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AlarmOutcome {
+    pub modified: bool,
+    pub notify_invite_expired_host: Option<String>,
+    pub confirm_expired_host: Option<String>,
+    pub confirm_expired_controller: Option<String>,
+    pub peer_timeout_host: Option<String>,
+    pub peer_timeout_controller: Option<String>,
+    pub release_relay: bool,
+    pub destroy_room: bool,
+}
+
 impl RoomState {
     pub fn new(
         room_id: String,
@@ -102,6 +132,7 @@ impl RoomState {
             controller_secret: None,
             active_host_conn: None,
             active_controller_conn: None,
+            peer_offline_since_ms: None,
             route: RouteMode::None,
             route_gen: 0,
             relay_grant_id: None,
@@ -121,6 +152,7 @@ impl RoomState {
             return Err(RoomError::Unauthorized);
         }
 
+        // Invalida o convite anterior e limpa qualquer controle ou reserva pendente.
         let old_controller = self.active_controller_conn.take();
         let had_relay = self.relay_grant_id.take().is_some() || self.relay_queued;
         self.relay_queued = false;
@@ -131,6 +163,7 @@ impl RoomState {
         self.pair_code = None;
         self.confirm_expires_at_ms = None;
         self.controller_secret = None;
+        self.peer_offline_since_ms = None;
         self.route = RouteMode::None;
         self.last_activity_ms = now_ms;
 
@@ -148,6 +181,9 @@ impl RoomState {
         }
 
         let previous = self.active_host_conn.replace(conn_id);
+        if self.active_controller_conn.is_some() {
+            self.peer_offline_since_ms = None;
+        }
         self.last_activity_ms = now_ms;
         Ok(previous)
     }
@@ -164,10 +200,7 @@ impl RoomState {
         if self.invite_consumed {
             return Err(RoomError::InviteConsumed);
         }
-        if self.phase != RoomPhase::AwaitingPair {
-            return Err(RoomError::RoomFull);
-        }
-        if self.active_controller_conn.is_some() {
+        if self.phase != RoomPhase::AwaitingPair || self.active_controller_conn.is_some() {
             return Err(RoomError::RoomFull);
         }
         if now_ms > self.invite_expires_at_ms {
@@ -180,13 +213,14 @@ impl RoomState {
             return Err(RoomError::Unauthorized);
         }
 
-        // Consume invite atomically before exposing pairing code.
+        // Consome o convite atomicamente antes de exibir o código de conferência.
         self.invite_consumed = true;
         self.phase = RoomPhase::PendingConfirmation;
         self.pair_code = Some(pair_code);
         self.confirm_expires_at_ms = Some(now_ms.saturating_add(confirm_ttl_ms));
         self.controller_secret = Some(controller_secret);
         self.active_controller_conn = Some(conn_id);
+        self.peer_offline_since_ms = None;
         self.last_activity_ms = now_ms;
         Ok(())
     }
@@ -208,6 +242,9 @@ impl RoomState {
         }
 
         let previous = self.active_controller_conn.replace(conn_id);
+        if self.active_host_conn.is_some() {
+            self.peer_offline_since_ms = None;
+        }
         self.last_activity_ms = now_ms;
         Ok(previous)
     }
@@ -224,14 +261,15 @@ impl RoomState {
         if self.phase != RoomPhase::PendingConfirmation {
             return Err(RoomError::InvalidPhase);
         }
-        if let Some(deadline) = self.confirm_expires_at_ms {
-            if now_ms > deadline {
-                self.phase = RoomPhase::Ended;
-                self.confirm_expires_at_ms = None;
-                self.pair_code = None;
-                self.controller_secret = None;
-                return Err(RoomError::ConfirmExpired);
-            }
+        if self
+            .confirm_expires_at_ms
+            .is_some_and(|deadline| now_ms > deadline)
+        {
+            self.phase = RoomPhase::Ended;
+            self.confirm_expires_at_ms = None;
+            self.pair_code = None;
+            self.controller_secret = None;
+            return Err(RoomError::ConfirmExpired);
         }
 
         self.confirm_expires_at_ms = None;
@@ -366,12 +404,158 @@ impl RoomState {
         self.pair_code = None;
         self.confirm_expires_at_ms = None;
         self.controller_secret = None;
+        self.peer_offline_since_ms = None;
         let had_relay = self.relay_grant_id.take().is_some() || self.relay_queued;
         self.relay_queued = false;
         let controller = self.active_controller_conn.take();
         let host = self.active_host_conn.clone();
         self.last_activity_ms = now_ms;
         (host, controller, had_relay)
+    }
+
+    // Decide o impacto da queda de um socket com prazo curto para evitar sala travada.
+    pub fn evaluate_disconnect(
+        &mut self,
+        role: PeerRole,
+        conn_id: &str,
+        close_code: usize,
+        now_ms: u64,
+    ) -> DisconnectOutcome {
+        match role {
+            PeerRole::Host => {
+                if self.active_host_conn.as_deref() != Some(conn_id) {
+                    return DisconnectOutcome::Ignore;
+                }
+                self.active_host_conn = None;
+
+                let must_end = self.phase == RoomPhase::PendingConfirmation
+                    || (self.phase == RoomPhase::Paired
+                        && (close_code == 1000
+                            || self.route == RouteMode::Relay
+                            || self.relay_queued));
+
+                if must_end {
+                    let (_, controller_conn, had_relay) = self.end_session(now_ms);
+                    DisconnectOutcome::EndSession {
+                        notify_host: None,
+                        notify_controller: controller_conn,
+                        close_controller: true,
+                        reason: "host_disconnected",
+                        release_relay: had_relay,
+                        pair_rejected: false,
+                    }
+                } else {
+                    // Queda abrupta de sinalização agenda verificação curta antes de encerrar.
+                    if self.phase == RoomPhase::Paired {
+                        self.peer_offline_since_ms = Some(now_ms);
+                    }
+                    self.last_activity_ms = now_ms;
+                    DisconnectOutcome::PreserveDirectSession
+                }
+            }
+
+            PeerRole::Controller => {
+                if self.active_controller_conn.as_deref() != Some(conn_id) {
+                    return DisconnectOutcome::Ignore;
+                }
+                self.active_controller_conn = None;
+
+                if self.phase == RoomPhase::PendingConfirmation {
+                    let host_conn = self.active_host_conn.clone();
+                    let (_, _, had_relay) = self.end_session(now_ms);
+                    return DisconnectOutcome::EndSession {
+                        notify_host: host_conn,
+                        notify_controller: None,
+                        close_controller: false,
+                        reason: "disconnected",
+                        release_relay: had_relay,
+                        pair_rejected: true,
+                    };
+                }
+
+                if self.phase == RoomPhase::Paired
+                    && (close_code == 1000 || self.route == RouteMode::Relay || self.relay_queued)
+                {
+                    let (host_conn, _, had_relay) = self.end_session(now_ms);
+                    return DisconnectOutcome::EndSession {
+                        notify_host: host_conn,
+                        notify_controller: None,
+                        close_controller: false,
+                        reason: "controller_disconnected",
+                        release_relay: had_relay,
+                        pair_rejected: false,
+                    };
+                }
+
+                // Se a aba do iPhone fechou sem código 1000, o alarme encerra em 8 s.
+                if self.phase == RoomPhase::Paired {
+                    self.peer_offline_since_ms = Some(now_ms);
+                }
+                self.last_activity_ms = now_ms;
+                DisconnectOutcome::PreserveDirectSession
+            }
+
+            PeerRole::Pending => DisconnectOutcome::Ignore,
+        }
+    }
+
+    // Avalia expiração de convite, prazo de confirmação, ausência de par e limpeza final.
+    pub fn evaluate_alarm(&mut self, now_ms: u64, open_socket_count: usize) -> AlarmOutcome {
+        let mut outcome = AlarmOutcome::default();
+
+        if self.phase == RoomPhase::AwaitingPair
+            && !self.invite_consumed
+            && now_ms >= self.invite_expires_at_ms
+        {
+            self.invite_consumed = true;
+            self.last_activity_ms = now_ms;
+            outcome.modified = true;
+            outcome.notify_invite_expired_host = self.active_host_conn.clone();
+        }
+
+        if self.phase == RoomPhase::PendingConfirmation
+            && self
+                .confirm_expires_at_ms
+                .is_some_and(|deadline| now_ms >= deadline)
+        {
+            let host_conn = self.active_host_conn.clone();
+            let (_, controller_conn, had_relay) = self.end_session(now_ms);
+            outcome.modified = true;
+            outcome.confirm_expired_host = host_conn;
+            outcome.confirm_expired_controller = controller_conn;
+            outcome.release_relay = had_relay;
+        }
+
+        if self.phase == RoomPhase::Paired
+            && self
+                .peer_offline_since_ms
+                .is_some_and(|since| now_ms >= since.saturating_add(PEER_RECONNECT_TTL_MS))
+        {
+            let (host_conn, controller_conn, had_relay) = self.end_session(now_ms);
+            outcome.modified = true;
+            outcome.peer_timeout_host = host_conn;
+            outcome.peer_timeout_controller = controller_conn;
+            outcome.release_relay |= had_relay;
+        }
+
+        let should_destroy = match self.phase {
+            RoomPhase::Ended => now_ms >= self.last_activity_ms.saturating_add(ENDED_ROOM_TTL_MS),
+            RoomPhase::AwaitingPair if self.invite_consumed => {
+                now_ms >= self.last_activity_ms.saturating_add(ENDED_ROOM_TTL_MS)
+            }
+            RoomPhase::Paired => {
+                open_socket_count == 0
+                    && now_ms >= self.last_activity_ms.saturating_add(IDLE_ROOM_TTL_MS)
+            }
+            _ => false,
+        };
+
+        if should_destroy {
+            outcome.destroy_room = true;
+            outcome.release_relay |= self.relay_grant_id.is_some() || self.relay_queued;
+        }
+
+        outcome
     }
 
     pub fn invite_remaining_ms(&self, now_ms: u64) -> u64 {
@@ -409,6 +593,9 @@ impl RoomState {
                 }
             }
             RoomPhase::Paired => {
+                if let Some(since) = self.peer_offline_since_ms {
+                    push(since.saturating_add(PEER_RECONNECT_TTL_MS));
+                }
                 push(self.last_activity_ms.saturating_add(IDLE_ROOM_TTL_MS));
             }
             RoomPhase::Ended => {
@@ -420,6 +607,7 @@ impl RoomState {
     }
 }
 
+// Balde de tokens para controle de taxa por socket com tolerância a pequenas rajadas.
 #[derive(Debug, Clone)]
 pub struct TokenBucket {
     capacity: f64,
@@ -441,7 +629,7 @@ impl TokenBucket {
     pub fn new(rate_per_sec: f64, burst: f64, max_violations: u32, now_ms: u64) -> Self {
         Self {
             capacity: burst.max(1.0),
-            refill_per_ms: (rate_per_sec.max(1.0)) / 1_000.0,
+            refill_per_ms: rate_per_sec.max(1.0) / 1_000.0,
             tokens: burst.max(1.0),
             last_refill_ms: now_ms,
             violations: 0,

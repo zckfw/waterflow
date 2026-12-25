@@ -7,16 +7,18 @@ import type {
 } from '../core/protocol';
 import { decodePosePacket, parseServerMessage } from '../core/protocol';
 import {
+  backoffDelayMs,
+  buildWsUrl,
+  DC_CLOSE_FALLBACK_DELAY_MS,
   DC_SILENCE_CHECK_MS,
   DIRECT_FALLBACK_TIMEOUT_MS,
   DISCONNECTED_GRACE_MS,
+  isDcByeFrame,
   MAX_TRANSIENT_RETRIES,
-  RTC_CONFIG,
-  WS_PING_INTERVAL_MS,
-  backoffDelayMs,
-  buildWsUrl,
   parseRetryAfterSeconds,
+  RTC_CONFIG,
   sendControlJson,
+  WS_PING_INTERVAL_MS,
 } from './transport';
 
 export type HostUiState =
@@ -59,6 +61,7 @@ export class HostTransport {
   private remoteDescriptionSet = false;
   private directFallbackTimerId: number | null = null;
   private disconnectGraceTimerId: number | null = null;
+  private dcCloseDelayTimerId: number | null = null;
   private dcWatchdogTimerId: number | null = null;
   private lastDirectTrafficAt = 0;
 
@@ -95,6 +98,9 @@ export class HostTransport {
   async renewInvite(): Promise<void> {
     if (this.disposed) {
       return;
+    }
+    if (this.paired) {
+      sendControlJson(this.ws, { type: 'disconnect' });
     }
     this.resetSessionTransport();
     this.emitState({ kind: 'loading' });
@@ -251,7 +257,7 @@ export class HostTransport {
       try {
         ws.close(1000, 'cleanup');
       } catch {
-        // Ignore close errors during cleanup.
+        // Ignora erro de fechamento durante limpeza.
       }
     }
   }
@@ -284,13 +290,13 @@ export class HostTransport {
       try {
         this.ws.send('ping');
       } catch {
-        // Closed socket handled by close listener.
+        // Fechamento tratado pelo listener de close.
       }
     }
   };
 
   private readonly handleWsError = (): void => {
-    // Close event handles recovery or failure transition.
+    // O evento close decide recuperação ou encerramento.
   };
 
   private readonly handleWsClose = (): void => {
@@ -310,7 +316,7 @@ export class HostTransport {
       return;
     }
 
-    // Preserve healthy direct WebRTC session if only signaling drops.
+    // Preserva a sessão WebRTC direta se apenas a sinalização cair.
     if (this.wsReconnectAttempt < MAX_TRANSIENT_RETRIES) {
       if (this.activeRoute === 'relay') {
         this.callbacks.onFreeze();
@@ -557,7 +563,7 @@ export class HostTransport {
     try {
       await pc.addIceCandidate(candidate);
     } catch {
-      // Ignore individual invalid/stale candidates.
+      // Ignora candidatos inválidos ou expirados.
     }
   }
 
@@ -572,7 +578,7 @@ export class HostTransport {
       try {
         await pc.addIceCandidate(candidate);
       } catch {
-        // Ignore stale candidates.
+        // Ignora candidatos obsoletos.
       }
     }
   }
@@ -636,6 +642,18 @@ export class HostTransport {
     }
     if (this.activeRoute === 'direct') {
       this.callbacks.onFreeze();
+      // Aguarda um instante para processar eventual session_ended simultâneo via WSS.
+      this.clearDcCloseDelayTimer();
+      this.dcCloseDelayTimerId = window.setTimeout(
+        this.handleDcCloseDelayedFallback,
+        DC_CLOSE_FALLBACK_DELAY_MS,
+      );
+    }
+  };
+
+  private readonly handleDcCloseDelayedFallback = (): void => {
+    this.dcCloseDelayTimerId = null;
+    if (!this.disposed && this.paired && this.activeRoute === 'direct') {
       this.requestRelayFallback();
     }
   };
@@ -645,7 +663,14 @@ export class HostTransport {
       return;
     }
     this.lastDirectTrafficAt = performance.now();
-    // 1-byte keepalive distinguishes idle stationary phone from dead peer.
+
+    // Quadro BYE encerra a sessão imediatamente quando o iPhone desconecta.
+    if (isDcByeFrame(event.data)) {
+      this.endToPairing();
+      return;
+    }
+
+    // Keepalive de 1 byte diferencia celular imóvel de conexão perdida.
     if (event.data.byteLength === 1) {
       return;
     }
@@ -665,8 +690,8 @@ export class HostTransport {
     this.lastSeq = decoded.seq;
     if (!this.hasFirstPose) {
       this.hasFirstPose = true;
-      this.emitState({ kind: 'active', turnWarningSec: this.turnWarningSec });
       this.callbacks.onFirstPose(decoded.q);
+      this.emitState({ kind: 'active', turnWarningSec: this.turnWarningSec });
     } else {
       this.callbacks.onPose(decoded.q);
     }
@@ -674,7 +699,7 @@ export class HostTransport {
 
   private readonly handleDirectFallbackTimeout = (): void => {
     this.directFallbackTimerId = null;
-    if (!this.disposed && this.paired && (!this.dc || this.dc.readyState !== 'open')) {
+    if (!this.disposed && this.paired && this.dc?.readyState !== 'open') {
       this.requestRelayFallback();
     }
   };
@@ -699,7 +724,12 @@ export class HostTransport {
   }
 
   private readonly handleDcWatchdogTick = (): void => {
-    if (this.disposed || this.activeRoute !== 'direct' || !this.dc || this.dc.readyState !== 'open') {
+    if (
+      this.disposed ||
+      this.activeRoute !== 'direct' ||
+      !this.dc ||
+      this.dc.readyState !== 'open'
+    ) {
       return;
     }
     const silentMs = performance.now() - this.lastDirectTrafficAt;
@@ -750,6 +780,7 @@ export class HostTransport {
     this.relayRequested = false;
     this.clearDirectFallbackTimer();
     this.clearDisconnectGraceTimer();
+    this.clearDcCloseDelayTimer();
     this.clearDcWatchdog();
     this.closeWebRtc();
   }
@@ -768,6 +799,13 @@ export class HostTransport {
     }
   }
 
+  private clearDcCloseDelayTimer(): void {
+    if (this.dcCloseDelayTimerId !== null) {
+      window.clearTimeout(this.dcCloseDelayTimerId);
+      this.dcCloseDelayTimerId = null;
+    }
+  }
+
   private closeWebRtc(): void {
     this.pendingRemoteIce = [];
     this.remoteDescriptionSet = false;
@@ -780,7 +818,7 @@ export class HostTransport {
       try {
         dc.close();
       } catch {
-        // Ignore close errors.
+        // Ignora erro de fechamento.
       }
     }
     if (this.pc) {
@@ -791,7 +829,7 @@ export class HostTransport {
       try {
         pc.close();
       } catch {
-        // Ignore close errors.
+        // Ignora erro de fechamento.
       }
     }
   }

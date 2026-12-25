@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { Quaternion } from '../core/protocol';
+import { IDENTITY_QUAT } from '../core/quaternion';
 import type { HostUiState } from '../services/hostSession';
 import { HostTransport } from '../services/hostSession';
 import { Phone3DAnimator } from '../services/phone3d';
-import type { Quaternion } from '../core/protocol';
-import { IDENTITY_QUAT } from '../core/quaternion';
 import { PhoneBox3D } from './PhoneBox3D';
 import { QrCodeSvg } from './QrCodeSvg';
 
 let sharedHost: HostTransport | null = null;
 let sharedDisposeTimer: number | null = null;
 
-function acquireHost(
-  callbacks: ConstructorParameters<typeof HostTransport>[0],
-): { host: HostTransport; isNew: boolean } {
+// Evita criar duas salas ou sockets quando o React StrictMode remonta sincronamente.
+function acquireHost(callbacks: ConstructorParameters<typeof HostTransport>[0]): {
+  host: HostTransport;
+  isNew: boolean;
+} {
   if (sharedDisposeTimer !== null) {
     window.clearTimeout(sharedDisposeTimer);
     sharedDisposeTimer = null;
@@ -123,7 +125,7 @@ export function ComputerView() {
     hostRef.current?.decidePair(true);
   }, []);
 
-  const handleReject = useCallback(() => {
+  const handleDecline = useCallback(() => {
     hostRef.current?.decidePair(false);
   }, []);
 
@@ -146,122 +148,153 @@ export function ComputerView() {
     hostRef.current?.rejoinQueue();
   }, []);
 
-  if (uiState.kind === 'awaiting_pair') {
-    return (
-      <main className="viewport viewport-qr">
-        <QrCodeSvg value={uiState.inviteUrl} />
-      </main>
-    );
-  }
-
   if (uiState.kind === 'active' && animatorRef.current) {
     return (
       <main className="viewport viewport-stage">
         <PhoneBox3D animator={animatorRef.current} initialPose={initialPoseRef.current} />
         {uiState.turnWarningSec !== null ? (
-          <p className="ephemeral-notice" role="status" aria-live="polite">
-            turno de retransmissão encerra em {uiState.turnWarningSec}s
-          </p>
+          <output className="ephemeral-notice" aria-live="polite">
+            Relay turn ends in {uiState.turnWarningSec}s
+          </output>
         ) : null}
       </main>
     );
   }
 
   return (
-    <main className="viewport viewport-centered">
-      {uiState.kind === 'loading' ? null : null}
+    <main className="viewport">
+      {uiState.kind === 'awaiting_pair' ? (
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="brand-title">waterflow</h1>
+            <p className="lead-copy">
+              Scan the QR code with your iPhone camera to control the 3D phone.
+            </p>
+          </div>
+          <QrCodeSvg value={uiState.inviteUrl} />
+          <p className="hint-copy">Single-use invite · expires in 2 minutes</p>
+        </section>
+      ) : null}
 
       {uiState.kind === 'confirming_pair' ? (
-        <section className="action-group" aria-live="polite">
-          <p className="pair-code" aria-label="Código de conferência">
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Confirm pairing</h1>
+            <p className="lead-copy">Check that this code matches the one on your iPhone.</p>
+          </div>
+          <output className="pair-code" aria-label="Verification code">
             {uiState.code}
-          </p>
+          </output>
           <div className="button-row">
             <button type="button" className="btn btn-primary" onClick={handleAccept}>
-              aceitar
+              accept
             </button>
-            <button type="button" className="btn" onClick={handleReject}>
-              recusar
+            <button type="button" className="btn" onClick={handleDecline}>
+              decline
             </button>
           </div>
         </section>
       ) : null}
 
       {uiState.kind === 'paired_waiting_pose' ? (
-        <p className="status-text" role="status" aria-live="polite">
-          aguardando movimento do iPhone
-        </p>
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Waiting for movement</h1>
+            <p className="lead-copy">Tap enable motion on your iPhone and tilt it to start.</p>
+          </div>
+          <button type="button" className="btn btn-quiet" onClick={handleRenewQr}>
+            cancel and generate new QR
+          </button>
+        </section>
       ) : null}
 
       {uiState.kind === 'queued' ? (
-        <section className="action-group" aria-live="polite">
-          <p className="status-text">posição na fila: {uiState.position}</p>
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Queue position: {uiState.position}</h1>
+            <p className="lead-copy">Waiting for a relay slot to open.</p>
+          </div>
           <button type="button" className="btn" onClick={handleLeaveQueue}>
-            sair
+            leave
           </button>
         </section>
       ) : null}
 
       {uiState.kind === 'relay_full' ? (
-        <section className="action-group" aria-live="polite">
-          <p className="status-text">fila de retransmissão cheia</p>
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Relay queue is full</h1>
+            <p className="lead-copy">Try again in a moment or start a new invite.</p>
+          </div>
           <div className="button-row">
             <button type="button" className="btn btn-primary" onClick={handleRejoinQueue}>
-              tentar novamente
+              try again
             </button>
             <button type="button" className="btn" onClick={handleRenewQr}>
-              gerar novo QR
+              generate new QR
             </button>
           </div>
         </section>
       ) : null}
 
       {uiState.kind === 'turn_ended' ? (
-        <section className="action-group" aria-live="polite">
-          <p className="status-text">turno de retransmissão encerrado</p>
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Relay turn ended</h1>
+            <p className="lead-copy">Another session is waiting in the relay queue.</p>
+          </div>
           <div className="button-row">
             <button type="button" className="btn btn-primary" onClick={handleRejoinQueue}>
-              voltar ao fim da fila
+              rejoin queue
             </button>
             <button type="button" className="btn" onClick={handleRenewQr}>
-              gerar novo QR
+              generate new QR
             </button>
           </div>
         </section>
       ) : null}
 
       {uiState.kind === 'invite_expired' ? (
-        <section className="action-group" aria-live="polite">
-          <p className="status-text">convite expirado</p>
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Invite expired</h1>
+            <p className="lead-copy">Generate a fresh QR code to pair your iPhone.</p>
+          </div>
           <button type="button" className="btn btn-primary" onClick={handleRenewQr}>
-            gerar novo QR
+            generate new QR
           </button>
         </section>
       ) : null}
 
       {uiState.kind === 'session_ended' ? (
-        <section className="action-group" aria-live="polite">
-          <p className="status-text">sessão encerrada</p>
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Session ended</h1>
+            <p className="lead-copy">Generate a new QR code whenever you want to reconnect.</p>
+          </div>
           <button type="button" className="btn btn-primary" onClick={handleRenewQr}>
-            gerar novo QR
+            generate new QR
           </button>
         </section>
       ) : null}
 
       {uiState.kind === 'unavailable' ? (
-        <section className="action-group" aria-live="polite">
-          <p className="status-text">
-            {retryCountdown > 0
-              ? `não foi possível conectar — aguarde ${retryCountdown}s`
-              : 'não foi possível conectar'}
-          </p>
+        <section className="panel-stack" aria-live="polite">
+          <div className="copy-block">
+            <h1 className="state-heading">Could not connect</h1>
+            <p className="lead-copy">
+              {retryCountdown > 0
+                ? `Too many requests. Wait ${retryCountdown}s before trying again.`
+                : 'The service is temporarily unavailable.'}
+            </p>
+          </div>
           <button
             type="button"
             className="btn btn-primary"
             onClick={handleRetryConnect}
             disabled={retryCountdown > 0}
           >
-            tentar novamente
+            try again
           </button>
         </section>
       ) : null}

@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react';
-import type { Phone3DAnimator } from '../services/phone3d';
 import type { Quaternion } from '../core/protocol';
+import type { Phone3DAnimator } from '../services/phone3d';
 
 interface PhoneBox3DProps {
   animator: Phone3DAnimator;
@@ -22,7 +22,7 @@ export function PhoneBox3D({ animator, initialPose }: PhoneBox3DProps) {
   }, [animator, initialPose]);
 
   return (
-    <div className="scene-stage" aria-label="Modelo 3D controlado pelo iPhone">
+    <div className="scene-stage" role="img" aria-label="3D phone model controlled by iPhone">
       <div className="phone-box" ref={boxRef}>
         <div className="phone-face phone-front">
           <div className="phone-earpiece" />

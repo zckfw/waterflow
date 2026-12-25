@@ -7,7 +7,9 @@ export const RTC_CONFIG: RTCConfiguration = {
 
 export const DIRECT_FALLBACK_TIMEOUT_MS = 6_000;
 export const DISCONNECTED_GRACE_MS = 3_000;
+export const DC_CLOSE_FALLBACK_DELAY_MS = 250;
 export const WS_PING_INTERVAL_MS = 4_000;
+export const WS_CLOSE_FLUSH_DELAY_MS = 80;
 export const DC_KEEPALIVE_INTERVAL_MS = 3_000;
 export const DC_SILENCE_CHECK_MS = 9_000;
 export const DIRECT_MIN_INTERVAL_MS = 1000 / 30;
@@ -15,13 +17,25 @@ export const RELAY_MIN_INTERVAL_MS = 1000 / 20;
 export const MAX_BUFFERED_BYTES = 64;
 export const MAX_TRANSIENT_RETRIES = 3;
 
+// Quadros curtos no DataChannel: 1 B para keepalive e 2 B para encerramento imediato.
+export const DC_KEEPALIVE_FRAME = new Uint8Array([0x00]);
+export const DC_BYE_FRAME = new Uint8Array([0x01, 0x02]);
+
+export function isDcByeFrame(buffer: ArrayBuffer): boolean {
+  if (buffer.byteLength !== 2) {
+    return false;
+  }
+  const bytes = new Uint8Array(buffer);
+  return bytes[0] === 0x01 && bytes[1] === 0x02;
+}
+
 export function buildWsUrl(roomId: string): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   return `${proto}//${window.location.host}/api/ws?room=${encodeURIComponent(roomId)}`;
 }
 
 export function backoffDelayMs(attempt: number): number {
-  const base = 1_000 * Math.pow(2, Math.max(0, attempt - 1));
+  const base = 1_000 * 2 ** Math.max(0, attempt - 1);
   const jitter = (Math.random() * 0.4 - 0.2) * base;
   return Math.round(base + jitter);
 }
@@ -47,12 +61,7 @@ export function parseRetryAfterSeconds(response: Response): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
-/**
- * Rate-limited latest-wins pose transmitter.
- * Caps sending at 30 Hz (WebRTC DataChannel) or 20 Hz (WSS relay).
- * Under congestion (bufferedAmount > 64 B), overwrites the pending pose
- * without queueing stale motions.
- */
+// Transmissor com limite de frequência (30 Hz WebRTC / 20 Hz WSS) e descarte sob congestionamento.
 export class PoseTransmitter {
   private route: RouteMode = 'none';
   private routeGen = 0;
@@ -100,7 +109,7 @@ export class PoseTransmitter {
       return;
     }
 
-    // Drop any previous unsent sample and keep only the latest pose.
+    // Substitui qualquer amostra pendente pela mais recente sem enfileirar atraso.
     this.pendingPose = pose;
     const waitMs = Math.max(8, Math.ceil(minInterval - elapsed));
     if (this.flushTimerId === null) {
@@ -137,7 +146,7 @@ export class PoseTransmitter {
     if (this.trySendNow(this.pendingPose, now)) {
       this.pendingPose = null;
     } else if (this.isChannelOpen()) {
-      // Backpressure active; retry shortly with whichever latest pose is stored.
+      // Canal congestionado; tenta novamente no próximo intervalo com a pose mais recente.
       this.flushTimerId = window.setTimeout(this.handleFlush, Math.ceil(minInterval));
     }
   };
@@ -154,10 +163,8 @@ export class PoseTransmitter {
 
   private trySendNow(pose: Quaternion, now: number): boolean {
     if (this.route === 'direct') {
-      if (!this.dc || this.dc.readyState !== 'open') {
-        return false;
-      }
-      if (this.dc.bufferedAmount > MAX_BUFFERED_BYTES) {
+      const dc = this.dc;
+      if (dc?.readyState !== 'open' || dc.bufferedAmount > MAX_BUFFERED_BYTES) {
         return false;
       }
       this.seq = (this.seq + 1) >>> 0;
@@ -165,7 +172,7 @@ export class PoseTransmitter {
         this.seq = 1;
       }
       try {
-        this.dc.send(encodePosePacket(this.routeGen, this.seq, pose));
+        dc.send(encodePosePacket(this.routeGen, this.seq, pose));
         this.lastSentAt = now;
         return true;
       } catch {
@@ -174,10 +181,8 @@ export class PoseTransmitter {
     }
 
     if (this.route === 'relay') {
-      if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-        return false;
-      }
-      if (this.ws.bufferedAmount > MAX_BUFFERED_BYTES) {
+      const ws = this.ws;
+      if (ws?.readyState !== WebSocket.OPEN || ws.bufferedAmount > MAX_BUFFERED_BYTES) {
         return false;
       }
       this.seq = (this.seq + 1) >>> 0;
@@ -185,7 +190,7 @@ export class PoseTransmitter {
         this.seq = 1;
       }
       try {
-        this.ws.send(encodePosePacket(this.routeGen, this.seq, pose));
+        ws.send(encodePosePacket(this.routeGen, this.seq, pose));
         this.lastSentAt = now;
         return true;
       } catch {

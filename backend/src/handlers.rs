@@ -1,10 +1,13 @@
+use worker::{Env, Method, Request, RequestInit, Response, Result, Url};
+
 use crate::domain::protocol::{
     is_valid_token, CreateRoomResponse, InternalInitRoomRequest, InternalRenewRoomRequest,
     RenewInviteRequest, RenewInviteResponse,
 };
-use worker::{Env, Method, Request, RequestInit, Response, Result, Url};
-
-use crate::infra::env::{check_rate_limit, generate_token, invite_ttl_ms};
+use crate::infra::env::{
+    check_rate_limit, generate_token, room_config, room_stub, LIMITER_CONNECT, LIMITER_RENEW,
+    LIMITER_ROOM_CREATE,
+};
 use crate::infra::http::{
     client_ip_key, error_json, has_exact_origin, json_response, post_json_to_stub,
     rate_limited_response,
@@ -14,6 +17,7 @@ const INTERNAL_ROOM_INIT_URL: &str = "https://waterflow.internal/internal/init";
 const INTERNAL_ROOM_RENEW_URL: &str = "https://waterflow.internal/internal/renew";
 const INTERNAL_ROOM_WS_URL: &str = "https://waterflow.internal/ws";
 
+// Roteamento estrito de /api/* sem nunca devolver HTML em respostas de API.
 pub async fn handle_api(req: Request, env: Env, url: &Url) -> Result<Response> {
     let path = url.path();
     let method = req.method();
@@ -46,17 +50,16 @@ async fn create_room(req: Request, env: Env, url: &Url) -> Result<Response> {
     }
 
     let client_ip = client_ip_key(&req);
-    if !check_rate_limit(&env, "ROOM_CREATE_LIMITER", &client_ip).await? {
+    if !check_rate_limit(&env, LIMITER_ROOM_CREATE, &client_ip).await? {
         return rate_limited_response(60);
     }
 
     let room_id = generate_token(16)?;
     let host_secret = generate_token(24)?;
     let invite_secret = generate_token(16)?;
-    let ttl_ms = invite_ttl_ms(&env);
+    let ttl_ms = room_config(&env).invite_ttl_ms;
 
-    let ns = env.durable_object("ROOMS")?;
-    let stub = ns.id_from_name(&room_id)?.get_stub()?;
+    let stub = room_stub(&env, &room_id)?;
     let init_resp = post_json_to_stub(
         &stub,
         INTERNAL_ROOM_INIT_URL,
@@ -92,7 +95,7 @@ async fn renew_invite(mut req: Request, env: Env, url: &Url, room_id: &str) -> R
         return error_json("invalid_room", "invalid room id", 400);
     }
 
-    if !check_rate_limit(&env, "RENEW_LIMITER", room_id).await? {
+    if !check_rate_limit(&env, LIMITER_RENEW, room_id).await? {
         return rate_limited_response(60);
     }
 
@@ -105,10 +108,9 @@ async fn renew_invite(mut req: Request, env: Env, url: &Url, room_id: &str) -> R
     }
 
     let new_invite_secret = generate_token(16)?;
-    let ttl_ms = invite_ttl_ms(&env);
+    let ttl_ms = room_config(&env).invite_ttl_ms;
 
-    let ns = env.durable_object("ROOMS")?;
-    let stub = ns.id_from_name(room_id)?.get_stub()?;
+    let stub = room_stub(&env, room_id)?;
     let resp = post_json_to_stub(
         &stub,
         INTERNAL_ROOM_RENEW_URL,
@@ -159,12 +161,11 @@ async fn upgrade_websocket(req: Request, env: Env, url: &Url) -> Result<Response
     }
 
     let client_ip = client_ip_key(&req);
-    if !check_rate_limit(&env, "CONNECT_LIMITER", &client_ip).await? {
+    if !check_rate_limit(&env, LIMITER_CONNECT, &client_ip).await? {
         return rate_limited_response(60);
     }
 
-    let ns = env.durable_object("ROOMS")?;
-    let stub = ns.id_from_name(&room_id)?.get_stub()?;
+    let stub = room_stub(&env, &room_id)?;
     let mut init = RequestInit::new();
     init.with_method(Method::Get)
         .with_headers(req.headers().clone());

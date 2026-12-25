@@ -1,8 +1,8 @@
 import type { Quaternion } from '../core/protocol';
 import {
-  IDENTITY_QUAT,
   computeRelativeQuaternion,
   conjugateQuaternion,
+  IDENTITY_QUAT,
   readScreenAngle,
   toCorrectedWorldQuaternion,
 } from '../core/quaternion';
@@ -12,13 +12,10 @@ interface DeviceOrientationConstructorWithPermission {
 }
 
 export type SensorPermissionResult =
-  | { ok: true }
-  | { ok: false; reason: 'unsupported' | 'denied' | 'error' };
+  { ok: true } | { ok: false; reason: 'unsupported' | 'denied' | 'error' };
 
 export type SensorStatus =
-  | { kind: 'ready' }
-  | { kind: 'no_events' }
-  | { kind: 'recalibrated_rotation' };
+  { kind: 'ready' } | { kind: 'no_events' } | { kind: 'recalibrated_rotation' };
 
 const EVENT_WATCHDOG_MS = 2500;
 
@@ -32,15 +29,14 @@ export class OrientationSensor {
   private onPose: ((q: Quaternion) => void) | null = null;
   private onStatus: ((status: SensorStatus) => void) | null = null;
 
-  /**
-   * Must be invoked directly inside a user gesture handler before awaiting network calls.
-   */
+  // Deve ser chamado diretamente no gesto do usuário antes de qualquer chamada de rede.
   async requestPermissionFromGesture(): Promise<SensorPermissionResult> {
     if (typeof window === 'undefined' || typeof window.DeviceOrientationEvent === 'undefined') {
       return { ok: false, reason: 'unsupported' };
     }
 
-    const ctor = window.DeviceOrientationEvent as unknown as DeviceOrientationConstructorWithPermission;
+    const ctor =
+      window.DeviceOrientationEvent as unknown as DeviceOrientationConstructorWithPermission;
     if (typeof ctor.requestPermission !== 'function') {
       return { ok: true };
     }
@@ -129,17 +125,17 @@ export class OrientationSensor {
     }
     const { alpha, beta, gamma } = event;
     if (
-      typeof alpha !== 'number' ||
       typeof beta !== 'number' ||
       typeof gamma !== 'number' ||
-      !Number.isFinite(alpha) ||
       !Number.isFinite(beta) ||
       !Number.isFinite(gamma)
     ) {
       return;
     }
 
-    const world = toCorrectedWorldQuaternion(alpha, beta, gamma, this.screenAngle);
+    // Tolera alpha ausente quando a bússola do aparelho está desativada no iOS.
+    const safeAlpha = typeof alpha === 'number' && Number.isFinite(alpha) ? alpha : 0;
+    const world = toCorrectedWorldQuaternion(safeAlpha, beta, gamma, this.screenAngle);
     this.lastWorld = world;
 
     if (!this.receivedValidSample) {

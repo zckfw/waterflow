@@ -88,3 +88,10 @@ Usado identicamente no WebRTC DataChannel (máx. 30 Hz, `ordered: false`, `maxRe
 4. `seq` estritamente mais recente que o último aceito naquela geração de rota.
 5. `qx`, `qy`, `qz`, `qw` todos finitos e norma quadrática dentro de `[0.95, 1.05]` (`0.95 <= x² + y² + z² + w² <= 1.05`).
 6. No receptor, renormaliza o quaternion antes de interpolar por SLERP em `requestAnimationFrame`.
+
+### Quadros curtos auxiliares no WebRTC DataChannel
+
+Além dos pacotes de orientação de 24 bytes, o DataChannel direto usa dois quadros curtos (rejeitados como pose pelo validador de 24 bytes):
+
+- **1 byte (`0x00`):** keepalive periódico (a cada 3 s) para diferenciar iPhone imóvel de queda real do canal.
+- **2 bytes (`0x01 0x02`):** sinal `BYE` enviado imediatamente ao tocar em **disconnect** no iPhone, encerrando a sessão no computador sem aguardar timeout de sinalização.

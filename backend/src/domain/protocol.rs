@@ -4,6 +4,7 @@ pub const MAX_TEXT_MESSAGE_BYTES: usize = 16_384;
 pub const MAX_SDP_BYTES: usize = 12_288;
 pub const MAX_ICE_BYTES: usize = 2_048;
 
+// Layout fixo do pacote binário de orientação (24 bytes em little-endian).
 pub const POSE_PACKET_LEN: usize = 24;
 pub const PROTOCOL_VERSION: u8 = 1;
 pub const PACKET_TYPE_POSE: u8 = 1;
@@ -250,6 +251,7 @@ impl PosePacket {
             return Err(PoseError::NonFiniteQuaternion);
         }
 
+        // Aceita apenas quaternions unitários com pequena margem para arredondamento f32.
         let norm_sq = qx * qx + qy * qy + qz * qz + qw * qw;
         if !(NORM_SQ_MIN..=NORM_SQ_MAX).contains(&norm_sq) {
             return Err(PoseError::InvalidNorm);
@@ -267,6 +269,7 @@ impl PosePacket {
         })
     }
 
+    // Compara sequências com aritmética modular para descartar pacotes atrasados ou duplicados.
     pub fn is_newer_seq(seq: u32, last_seq: Option<u32>) -> bool {
         match last_seq {
             None => true,
@@ -286,6 +289,7 @@ pub fn is_valid_token(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+// Comparação em tempo constante para evitar vazamento por tempo em segredos.
 pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
