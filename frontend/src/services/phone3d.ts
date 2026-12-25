@@ -1,9 +1,5 @@
 import type { Quaternion } from '../core/protocol';
-import {
-  IDENTITY_QUAT,
-  quaternionToCssMatrix3d,
-  slerpQuaternions,
-} from '../core/quaternion';
+import { IDENTITY_QUAT, quaternionToCssMatrix3d, slerpQuaternions } from '../core/quaternion';
 
 const SLERP_SPEED = 18;
 
