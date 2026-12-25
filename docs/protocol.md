@@ -28,7 +28,9 @@ Formato: objetos JSON UTF-8 com tag `"type"` em `snake_case`, tamanho máximo de
 | `auth_host` | `host_secret: string` | Inicial -> `host` | Primeira mensagem obrigatória do computador (prazo: 5 s). |
 | `auth_controller` | `invite_secret: string` | Inicial -> `controller` | Primeira mensagem obrigatória do iPhone. Consome o convite atomicamente. |
 | `auth_controller_resume` | `controller_secret: string` | Inicial -> `controller` | Reconexão do iPhone já autorizado após queda transitória de WSS, sem reutilizar o convite. |
-| `pair_decision` | `accept: boolean` | `host` | Confirma (`true`) ou recusa (`false`) o código de conferência exibido nos dois dispositivos. |
+| `pair_verify` | `code: string` | `host` | Envia os 6 dígitos exibidos no iPhone para validar o pareamento (comparação em tempo constante, máx. 5 tentativas). |
+| `pair_resend` | *(nenhum)* | `host` | Gera um novo código de 6 dígitos para o iPhone conectado durante a conferência (máx. 3 reenvios). |
+| `pair_cancel` | *(nenhum)* | `host` / `controller` | Recusa ou cancela o pareamento pendente (ex.: `Do Not Allow` no iPhone ou `Cancel` no computador). |
 | `signal_offer` | `sdp: string` | `host` (pareado) | Oferta WebRTC SDP encaminhada ao iPhone. |
 | `signal_answer` | `sdp: string` | `controller` (pareado) | Resposta WebRTC SDP encaminhada ao computador. |
 | `signal_ice` | `candidate: string`, `sdp_mid: string \| null`, `sdp_m_line_index: number \| null` | `host` / `controller` (pareado) | Candidato ICE encaminhado exclusivamente ao par autorizado da mesma sala. |
@@ -45,10 +47,13 @@ Além do JSON, o Durable Object responde automaticamente a quadros de texto `"pi
 | `type` | Campos | Destino | Descrição |
 |---|---|---|---|
 | `host_ready` | `invite_expires_in_ms: number`, `paired: boolean`, `route: "none" \| "direct" \| "relay"`, `route_gen: number` | `host` | Confirma autenticação do computador e sincroniza estado atual. |
-| `pair_request` | `code: string` | `host` | Convite consumido; oculta o QR e exibe código de 6 dígitos para aceitar/recusar. |
-| `pair_pending` | `code: string`, `controller_secret: string` | `controller` | Convite aceito; exibe o mesmo código e aguarda confirmação visual do computador. |
+| `pair_request` | *(nenhum)* | `host` | Convite consumido; oculta o QR e exibe os 6 campos para digitar o código exibido no iPhone. |
+| `pair_pending` | `code: string`, `controller_secret: string` | `controller` | Convite aceito; envia o código de 6 dígitos exclusivamente ao iPhone. |
+| `pair_code_invalid` | `remaining_attempts: number` | `host` | Código digitado incorreto; informa tentativas restantes antes do encerramento. |
+| `pair_code_refreshed` | `code: string` | `controller` | Novo código de 6 dígitos gerado após solicitação de reenvio no computador. |
+| `pair_code_resent` | *(nenhum)* | `host` | Confirma que um novo código foi enviado ao iPhone conectado. |
 | `pair_confirmed` | `route: "direct"`, `route_gen: number` | `host` e `controller` | Par autorizado; computador inicia oferta WebRTC com `route_gen = 1`. |
-| `pair_rejected` | `reason: "declined" \| "expired"` | `host` e `controller` | Tentativa recusada ou expirada (45 s). |
+| `pair_rejected` | `reason: "declined" \| "expired" \| "too_many_attempts"` | `host` e `controller` | Tentativa recusada, expirada (90 s) ou bloqueada por excesso de erros. |
 | `invite_expired` | *(nenhum)* | `host` | Convite expirou após 120 s; computador oferece `gerar novo QR`. |
 | `signal_offer` | `sdp: string` | `controller` | Oferta SDP encaminhada do computador. |
 | `signal_answer` | `sdp: string` | `host` | Resposta SDP encaminhada do iPhone. |

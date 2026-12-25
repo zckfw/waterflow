@@ -21,17 +21,32 @@ import {
   WS_PING_INTERVAL_MS,
 } from './transport';
 
+const DEFAULT_INVITE_DURATION_MS = 120_000;
+const RESEND_COOLDOWN_MS = 1_500;
+
 export type HostUiState =
   | { kind: 'loading' }
-  | { kind: 'awaiting_pair'; inviteUrl: string }
-  | { kind: 'confirming_pair'; code: string }
+  | {
+      kind: 'awaiting_pair';
+      inviteUrl: string;
+      inviteExpiresAtMs: number;
+      inviteDurationMs: number;
+    }
+  | {
+      kind: 'confirming_pair';
+      error: string | null;
+      statusNotice: string | null;
+      resetSeq: number;
+      submitting: boolean;
+      resendDisabled: boolean;
+    }
   | { kind: 'paired_waiting_pose' }
   | { kind: 'queued'; position: number }
   | { kind: 'relay_full' }
   | { kind: 'active'; turnWarningSec: number | null }
   | { kind: 'turn_ended' }
-  | { kind: 'invite_expired' }
-  | { kind: 'session_ended' }
+  | { kind: 'invite_expired'; lastInviteUrl: string | null }
+  | { kind: 'session_ended'; title: string }
   | { kind: 'unavailable'; retryAfterSec: number | null };
 
 export interface HostTransportCallbacks {
@@ -49,11 +64,17 @@ export class HostTransport {
   private roomId: string | null = null;
   private hostSecret: string | null = null;
   private inviteSecret: string | null = null;
+  private lastInviteUrl: string | null = null;
+  private inviteExpiresAtMs = 0;
+  private inviteDurationMs = DEFAULT_INVITE_DURATION_MS;
+  private localInviteTimerId: number | null = null;
 
   private ws: WebSocket | null = null;
   private wsPingTimerId: number | null = null;
   private wsReconnectTimerId: number | null = null;
   private wsReconnectAttempt = 0;
+  private resendCooldownTimerId: number | null = null;
+  private resendLimitHit = false;
 
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
@@ -103,9 +124,12 @@ export class HostTransport {
       sendControlJson(this.ws, { type: 'disconnect' });
     }
     this.resetSessionTransport();
-    this.emitState({ kind: 'loading' });
+    this.clearLocalInviteTimer();
+    this.clearResendCooldownTimer();
+    this.resendLimitHit = false;
 
     if (!this.roomId || !this.hostSecret) {
+      this.emitState({ kind: 'loading' });
       await this.createRoomOnce();
       return;
     }
@@ -127,6 +151,7 @@ export class HostTransport {
       }
 
       if (resp.status === 410 || resp.status === 404) {
+        this.emitState({ kind: 'loading' });
         await this.createRoomOnce();
         return;
       }
@@ -141,6 +166,10 @@ export class HostTransport {
         return;
       }
       this.inviteSecret = data.invite_secret;
+      this.inviteDurationMs =
+        data.invite_expires_in_ms > 0 ? data.invite_expires_in_ms : DEFAULT_INVITE_DURATION_MS;
+      this.inviteExpiresAtMs = Date.now() + this.inviteDurationMs;
+
       if (this.ws && this.ws.readyState === WebSocket.OPEN) {
         this.emitAwaitingPair();
       } else {
@@ -153,11 +182,43 @@ export class HostTransport {
     }
   }
 
-  decidePair(accept: boolean): void {
+  verifyPairCode(code: string): void {
+    if (this.disposed || this.currentState.kind !== 'confirming_pair') {
+      return;
+    }
+    this.emitState({
+      ...this.currentState,
+      error: null,
+      submitting: true,
+    });
+    sendControlJson(this.ws, { type: 'pair_verify', code });
+  }
+
+  resendPairCode(): void {
+    if (
+      this.disposed ||
+      this.currentState.kind !== 'confirming_pair' ||
+      this.currentState.resendDisabled ||
+      this.resendLimitHit
+    ) {
+      return;
+    }
+    this.emitState({
+      ...this.currentState,
+      error: null,
+      statusNotice: 'Sending a new code…',
+      resendDisabled: true,
+    });
+    sendControlJson(this.ws, { type: 'pair_resend' });
+  }
+
+  cancelPair(): void {
     if (this.disposed) {
       return;
     }
-    sendControlJson(this.ws, { type: 'pair_decision', accept });
+    if (!sendControlJson(this.ws, { type: 'pair_cancel' })) {
+      this.endToPairing('Pairing Cancelled');
+    }
   }
 
   leaveQueue(): void {
@@ -183,16 +244,22 @@ export class HostTransport {
     if (this.paired) {
       sendControlJson(this.ws, { type: 'disconnect' });
     }
+    this.clearLocalInviteTimer();
+    this.clearResendCooldownTimer();
     this.resetSessionTransport();
     this.closeWebSocket();
     this.roomId = null;
     this.hostSecret = null;
     this.inviteSecret = null;
+    this.lastInviteUrl = null;
   }
 
   private async createRoomOnce(): Promise<void> {
     this.closeWebSocket();
     this.resetSessionTransport();
+    this.clearLocalInviteTimer();
+    this.clearResendCooldownTimer();
+    this.resendLimitHit = false;
 
     try {
       const resp = await fetch('/api/rooms', {
@@ -221,6 +288,9 @@ export class HostTransport {
       this.roomId = data.room_id;
       this.hostSecret = data.host_secret;
       this.inviteSecret = data.invite_secret;
+      this.inviteDurationMs =
+        data.invite_expires_in_ms > 0 ? data.invite_expires_in_ms : DEFAULT_INVITE_DURATION_MS;
+      this.inviteExpiresAtMs = Date.now() + this.inviteDurationMs;
       this.wsReconnectAttempt = 0;
       this.openWebSocket();
     } catch {
@@ -270,6 +340,20 @@ export class HostTransport {
     if (this.wsReconnectTimerId !== null) {
       window.clearTimeout(this.wsReconnectTimerId);
       this.wsReconnectTimerId = null;
+    }
+  }
+
+  private clearLocalInviteTimer(): void {
+    if (this.localInviteTimerId !== null) {
+      window.clearTimeout(this.localInviteTimerId);
+      this.localInviteTimerId = null;
+    }
+  }
+
+  private clearResendCooldownTimer(): void {
+    if (this.resendCooldownTimerId !== null) {
+      window.clearTimeout(this.resendCooldownTimerId);
+      this.resendCooldownTimerId = null;
     }
   }
 
@@ -323,7 +407,7 @@ export class HostTransport {
       }
       this.scheduleWsReconnect();
     } else if (!directHealthy) {
-      this.endToPairing();
+      this.endToPairing('Session Ended');
     }
   };
 
@@ -374,20 +458,70 @@ export class HostTransport {
             this.emitState({ kind: 'paired_waiting_pose' });
           }
         } else if (msg.invite_expires_in_ms > 0) {
+          this.inviteDurationMs = Math.max(this.inviteDurationMs, msg.invite_expires_in_ms);
+          this.inviteExpiresAtMs = Date.now() + msg.invite_expires_in_ms;
           this.emitAwaitingPair();
         } else {
-          this.emitState({ kind: 'invite_expired' });
+          this.emitInviteExpired();
         }
         break;
       }
 
       case 'pair_request': {
         this.inviteSecret = null;
-        this.emitState({ kind: 'confirming_pair', code: msg.code });
+        this.clearLocalInviteTimer();
+        this.clearResendCooldownTimer();
+        this.resendLimitHit = false;
+        this.emitState({
+          kind: 'confirming_pair',
+          error: null,
+          statusNotice: null,
+          resetSeq: 0,
+          submitting: false,
+          resendDisabled: false,
+        });
+        break;
+      }
+
+      case 'pair_code_invalid': {
+        if (this.currentState.kind === 'confirming_pair') {
+          const attempts = msg.remaining_attempts;
+          this.emitState({
+            kind: 'confirming_pair',
+            error:
+              attempts === 1
+                ? 'Incorrect code. 1 attempt remaining.'
+                : `Incorrect code. ${attempts} attempts remaining.`,
+            statusNotice: null,
+            resetSeq: this.currentState.resetSeq + 1,
+            submitting: false,
+            resendDisabled: this.currentState.resendDisabled,
+          });
+        }
+        break;
+      }
+
+      case 'pair_code_resent': {
+        if (this.currentState.kind === 'confirming_pair') {
+          this.emitState({
+            kind: 'confirming_pair',
+            error: null,
+            statusNotice: 'A new code was sent to your iPhone.',
+            resetSeq: this.currentState.resetSeq + 1,
+            submitting: false,
+            resendDisabled: true,
+          });
+          this.clearResendCooldownTimer();
+          this.resendCooldownTimerId = window.setTimeout(
+            this.handleResendCooldownDone,
+            RESEND_COOLDOWN_MS,
+          );
+        }
         break;
       }
 
       case 'pair_confirmed': {
+        this.clearResendCooldownTimer();
         this.paired = true;
         this.activeRoute = msg.route;
         this.activeRouteGen = msg.route_gen;
@@ -400,13 +534,18 @@ export class HostTransport {
       }
 
       case 'pair_rejected': {
-        this.endToPairing();
+        const title =
+          msg.reason === 'too_many_attempts'
+            ? 'Too Many Attempts'
+            : msg.reason === 'expired'
+              ? 'Pairing Expired'
+              : 'Pairing Cancelled';
+        this.endToPairing(title);
         break;
       }
 
       case 'invite_expired': {
-        this.inviteSecret = null;
-        this.emitState({ kind: 'invite_expired' });
+        this.emitInviteExpired();
         break;
       }
 
@@ -476,26 +615,63 @@ export class HostTransport {
       }
 
       case 'session_ended': {
-        this.endToPairing();
+        this.endToPairing('Session Ended');
         break;
       }
 
       case 'error': {
-        if (!this.paired) {
+        if (msg.code === 'resend_limit' && this.currentState.kind === 'confirming_pair') {
+          this.resendLimitHit = true;
+          this.clearResendCooldownTimer();
+          this.emitState({
+            ...this.currentState,
+            error: null,
+            statusNotice: 'Code resend limit reached.',
+            submitting: false,
+            resendDisabled: true,
+          });
+        } else if (!this.paired) {
           this.emitState({ kind: 'unavailable', retryAfterSec: null });
         } else if (msg.code === 'relay_unavailable') {
           this.relayRequested = false;
           this.emitState({ kind: 'relay_full' });
         } else {
-          this.endToPairing();
+          this.endToPairing('Session Ended');
         }
         break;
       }
 
       case 'pair_pending':
+      case 'pair_code_refreshed':
       case 'signal_offer':
         break;
     }
+  }
+
+  private readonly handleResendCooldownDone = (): void => {
+    this.resendCooldownTimerId = null;
+    if (!this.disposed && !this.resendLimitHit && this.currentState.kind === 'confirming_pair') {
+      this.emitState({
+        ...this.currentState,
+        resendDisabled: false,
+      });
+    }
+  };
+
+  private readonly handleLocalInviteExpiry = (): void => {
+    this.localInviteTimerId = null;
+    if (!this.disposed && this.currentState.kind === 'awaiting_pair') {
+      this.emitInviteExpired();
+    }
+  };
+
+  private emitInviteExpired(): void {
+    this.inviteSecret = null;
+    this.clearLocalInviteTimer();
+    this.emitState({
+      kind: 'invite_expired',
+      lastInviteUrl: this.lastInviteUrl,
+    });
   }
 
   private async startWebRtcOffer(): Promise<void> {
@@ -666,7 +842,7 @@ export class HostTransport {
 
     // Quadro BYE encerra a sessão imediatamente quando o iPhone desconecta.
     if (isDcByeFrame(event.data)) {
-      this.endToPairing();
+      this.endToPairing('Session Ended');
       return;
     }
 
@@ -751,23 +927,37 @@ export class HostTransport {
         this.relayRequested = false;
         this.scheduleWsReconnect();
       } else {
-        this.endToPairing();
+        this.endToPairing('Session Ended');
       }
     }
   }
 
   private emitAwaitingPair(): void {
     if (!this.roomId || !this.inviteSecret) {
-      this.emitState({ kind: 'invite_expired' });
+      this.emitInviteExpired();
+      return;
+    }
+    const remainingMs = Math.max(0, this.inviteExpiresAtMs - Date.now());
+    if (remainingMs <= 0) {
+      this.emitInviteExpired();
       return;
     }
     const inviteUrl = `${window.location.origin}/c#${this.roomId}.${this.inviteSecret}`;
-    this.emitState({ kind: 'awaiting_pair', inviteUrl });
+    this.lastInviteUrl = inviteUrl;
+    this.clearLocalInviteTimer();
+    this.localInviteTimerId = window.setTimeout(this.handleLocalInviteExpiry, remainingMs + 100);
+    this.emitState({
+      kind: 'awaiting_pair',
+      inviteUrl,
+      inviteExpiresAtMs: this.inviteExpiresAtMs,
+      inviteDurationMs: this.inviteDurationMs,
+    });
   }
 
-  private endToPairing(): void {
+  private endToPairing(title: string): void {
+    this.clearResendCooldownTimer();
     this.resetSessionTransport();
-    this.emitState({ kind: 'session_ended' });
+    this.emitState({ kind: 'session_ended', title });
   }
 
   private resetSessionTransport(): void {

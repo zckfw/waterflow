@@ -4,8 +4,10 @@ import { IDENTITY_QUAT } from '../core/quaternion';
 import type { HostUiState } from '../services/hostSession';
 import { HostTransport } from '../services/hostSession';
 import { Phone3DAnimator } from '../services/phone3d';
+import { CodeInput6 } from './CodeInput6';
+import { CountdownRing } from './CountdownRing';
 import { PhoneBox3D } from './PhoneBox3D';
-import { QrCodeSvg } from './QrCodeSvg';
+import { QrCodeCard } from './QrCodeCard';
 
 let sharedHost: HostTransport | null = null;
 let sharedDisposeTimer: number | null = null;
@@ -121,12 +123,16 @@ export function ComputerView() {
     };
   }, [retryCountdown]);
 
-  const handleAccept = useCallback(() => {
-    hostRef.current?.decidePair(true);
+  const handleCodeComplete = useCallback((code: string) => {
+    hostRef.current?.verifyPairCode(code);
   }, []);
 
-  const handleDecline = useCallback(() => {
-    hostRef.current?.decidePair(false);
+  const handleResendCode = useCallback(() => {
+    hostRef.current?.resendPairCode();
+  }, []);
+
+  const handleCancelPair = useCallback(() => {
+    hostRef.current?.cancelPair();
   }, []);
 
   const handleRenewQr = useCallback(() => {
@@ -164,138 +170,156 @@ export function ComputerView() {
   return (
     <main className="viewport">
       {uiState.kind === 'awaiting_pair' ? (
-        <section className="panel-stack" aria-live="polite">
-          <div className="copy-block">
-            <h1 className="brand-title">waterflow</h1>
-            <p className="lead-copy">
-              Scan the QR code with your iPhone camera to control the 3D phone.
-            </p>
-          </div>
-          <QrCodeSvg value={uiState.inviteUrl} />
-          <p className="hint-copy">Single-use invite · expires in 2 minutes</p>
-        </section>
+        <QrCodeCard
+          value={uiState.inviteUrl}
+          expiresAtMs={uiState.inviteExpiresAtMs}
+          durationMs={uiState.inviteDurationMs}
+          expired={false}
+          onReload={handleRenewQr}
+        />
+      ) : null}
+
+      {uiState.kind === 'invite_expired' ? (
+        <QrCodeCard
+          value={uiState.lastInviteUrl}
+          expiresAtMs={0}
+          durationMs={120_000}
+          expired={true}
+          onReload={handleRenewQr}
+        />
       ) : null}
 
       {uiState.kind === 'confirming_pair' ? (
-        <section className="panel-stack" aria-live="polite">
-          <div className="copy-block">
-            <h1 className="state-heading">Confirm pairing</h1>
-            <p className="lead-copy">Check that this code matches the one on your iPhone.</p>
+        <section className="apple-card apple-card-desktop" aria-live="polite">
+          <div className="card-header">
+            <h1 className="card-title">Two-Factor Pairing</h1>
+            <p className="card-body">Enter the verification code shown on your iPhone.</p>
           </div>
-          <output className="pair-code" aria-label="Verification code">
-            {uiState.code}
-          </output>
-          <div className="button-row">
-            <button type="button" className="btn btn-primary" onClick={handleAccept}>
-              accept
+
+          <CodeInput6
+            disabled={uiState.submitting}
+            resetSeq={uiState.resetSeq}
+            hasError={uiState.error !== null}
+            onComplete={handleCodeComplete}
+          />
+
+          {uiState.error ? (
+            <output className="card-feedback card-feedback-error">{uiState.error}</output>
+          ) : uiState.statusNotice ? (
+            <output className="card-feedback">{uiState.statusNotice}</output>
+          ) : null}
+
+          <div className="card-actions">
+            <button type="button" className="btn btn-secondary" onClick={handleCancelPair}>
+              Cancel
             </button>
-            <button type="button" className="btn" onClick={handleDecline}>
-              decline
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleResendCode}
+              disabled={uiState.resendDisabled || uiState.submitting}
+            >
+              Resend Code
             </button>
           </div>
         </section>
       ) : null}
 
       {uiState.kind === 'paired_waiting_pose' ? (
-        <section className="panel-stack" aria-live="polite">
-          <div className="copy-block">
-            <h1 className="state-heading">Waiting for movement</h1>
-            <p className="lead-copy">Tap enable motion on your iPhone and tilt it to start.</p>
+        <section className="apple-card apple-card-desktop" aria-live="polite">
+          <div className="card-header">
+            <h1 className="card-title">Waiting for Movement</h1>
+            <p className="card-body">Tilt your iPhone to begin.</p>
           </div>
-          <button type="button" className="btn btn-quiet" onClick={handleRenewQr}>
-            cancel and generate new QR
-          </button>
+
+          <div className="card-actions card-actions-single">
+            <button type="button" className="btn btn-secondary" onClick={handleRenewQr}>
+              Cancel
+            </button>
+          </div>
         </section>
       ) : null}
 
       {uiState.kind === 'queued' ? (
-        <section className="panel-stack" aria-live="polite">
-          <div className="copy-block">
-            <h1 className="state-heading">Queue position: {uiState.position}</h1>
-            <p className="lead-copy">Waiting for a relay slot to open.</p>
+        <section className="apple-card apple-card-desktop" aria-live="polite">
+          <div className="card-header">
+            <h1 className="card-title">Queue Position {uiState.position}</h1>
+            <p className="card-body">Waiting for a relay slot to open.</p>
           </div>
-          <button type="button" className="btn" onClick={handleLeaveQueue}>
-            leave
-          </button>
+
+          <div className="card-actions card-actions-single">
+            <button type="button" className="btn btn-secondary" onClick={handleLeaveQueue}>
+              Leave
+            </button>
+          </div>
         </section>
       ) : null}
 
       {uiState.kind === 'relay_full' ? (
-        <section className="panel-stack" aria-live="polite">
-          <div className="copy-block">
-            <h1 className="state-heading">Relay queue is full</h1>
-            <p className="lead-copy">Try again in a moment or start a new invite.</p>
+        <section className="apple-card apple-card-desktop" aria-live="polite">
+          <div className="card-header">
+            <h1 className="card-title">Relay Queue Full</h1>
+            <p className="card-body">Try again in a moment or start a new QR code.</p>
           </div>
-          <div className="button-row">
-            <button type="button" className="btn btn-primary" onClick={handleRejoinQueue}>
-              try again
+
+          <div className="card-actions">
+            <button type="button" className="btn btn-secondary" onClick={handleRenewQr}>
+              New QR
             </button>
-            <button type="button" className="btn" onClick={handleRenewQr}>
-              generate new QR
+            <button type="button" className="btn btn-primary" onClick={handleRejoinQueue}>
+              Try Again
             </button>
           </div>
         </section>
       ) : null}
 
       {uiState.kind === 'turn_ended' ? (
-        <section className="panel-stack" aria-live="polite">
-          <div className="copy-block">
-            <h1 className="state-heading">Relay turn ended</h1>
-            <p className="lead-copy">Another session is waiting in the relay queue.</p>
+        <section className="apple-card apple-card-desktop" aria-live="polite">
+          <div className="card-header">
+            <h1 className="card-title">Relay Turn Ended</h1>
+            <p className="card-body">Another session is waiting in the relay queue.</p>
           </div>
-          <div className="button-row">
-            <button type="button" className="btn btn-primary" onClick={handleRejoinQueue}>
-              rejoin queue
-            </button>
-            <button type="button" className="btn" onClick={handleRenewQr}>
-              generate new QR
-            </button>
-          </div>
-        </section>
-      ) : null}
 
-      {uiState.kind === 'invite_expired' ? (
-        <section className="panel-stack" aria-live="polite">
-          <div className="copy-block">
-            <h1 className="state-heading">Invite expired</h1>
-            <p className="lead-copy">Generate a fresh QR code to pair your iPhone.</p>
+          <div className="card-actions">
+            <button type="button" className="btn btn-secondary" onClick={handleRenewQr}>
+              New QR
+            </button>
+            <button type="button" className="btn btn-primary" onClick={handleRejoinQueue}>
+              Rejoin Queue
+            </button>
           </div>
-          <button type="button" className="btn btn-primary" onClick={handleRenewQr}>
-            generate new QR
-          </button>
         </section>
       ) : null}
 
       {uiState.kind === 'session_ended' ? (
-        <section className="panel-stack" aria-live="polite">
-          <div className="copy-block">
-            <h1 className="state-heading">Session ended</h1>
-            <p className="lead-copy">Generate a new QR code whenever you want to reconnect.</p>
-          </div>
-          <button type="button" className="btn btn-primary" onClick={handleRenewQr}>
-            generate new QR
-          </button>
+        <section className="apple-card apple-card-desktop" aria-live="polite">
+          <h1 className="card-title">{uiState.title}</h1>
+          <CountdownRing seconds={3} onComplete={handleRenewQr} />
+          <p className="card-body">Returning to QR code</p>
         </section>
       ) : null}
 
       {uiState.kind === 'unavailable' ? (
-        <section className="panel-stack" aria-live="polite">
-          <div className="copy-block">
-            <h1 className="state-heading">Could not connect</h1>
-            <p className="lead-copy">
+        <section className="apple-card apple-card-desktop" aria-live="polite">
+          <div className="card-header">
+            <h1 className="card-title">Could Not Connect</h1>
+            <p className="card-body">
               {retryCountdown > 0
                 ? `Too many requests. Wait ${retryCountdown}s before trying again.`
                 : 'The service is temporarily unavailable.'}
             </p>
           </div>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={handleRetryConnect}
-            disabled={retryCountdown > 0}
-          >
-            try again
-          </button>
+
+          <div className="card-actions card-actions-single">
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleRetryConnect}
+              disabled={retryCountdown > 0}
+            >
+              Try Again
+            </button>
+          </div>
         </section>
       ) : null}
     </main>

@@ -12,7 +12,7 @@ use crate::domain::protocol::{
     MAX_SDP_BYTES, MAX_TEXT_MESSAGE_BYTES,
 };
 use crate::domain::room::{
-    DisconnectOutcome, PairDecisionResult, PeerRole, RateDecision, RoomError, RoomPhase, RoomState,
+    DisconnectOutcome, PairVerifyResult, PeerRole, RateDecision, RoomError, RoomPhase, RoomState,
     WsAttachment,
 };
 use crate::infra::env::{
@@ -357,9 +357,15 @@ impl RoomObject {
             | ClientMessage::AuthControllerResume { .. } => {
                 let _ = ws.close(Some(1008), Some("already authenticated"));
             }
-            ClientMessage::PairDecision { accept } => {
-                self.handle_pair_decision(ws, att, accept, &mut room, now)
+            ClientMessage::PairVerify { code } => {
+                self.handle_pair_verify(ws, att, &code, &mut room, now)
                     .await?;
+            }
+            ClientMessage::PairResend => {
+                self.handle_pair_resend(ws, att, &mut room, now).await?;
+            }
+            ClientMessage::PairCancel => {
+                self.handle_pair_cancel(ws, att, &mut room, now).await?;
             }
             ClientMessage::SignalOffer { sdp } => {
                 self.forward_sdp(ws, att, &room, PeerRole::Host, sdp, true);
@@ -423,9 +429,7 @@ impl RoomObject {
                             },
                         );
                         if room.phase == RoomPhase::PendingConfirmation {
-                            if let Some(code) = room.pair_code.clone() {
-                                sockets::send_json(ws, &ServerMessage::PairRequest { code });
-                            }
+                            sockets::send_json(ws, &ServerMessage::PairRequest);
                         }
                     }
                     Err(_) => {
@@ -455,16 +459,12 @@ impl RoomObject {
                         sockets::send_json(
                             ws,
                             &ServerMessage::PairPending {
-                                code: pair_code.clone(),
+                                code: pair_code,
                                 controller_secret,
                             },
                         );
                         if let Some(hc) = room.active_host_conn.as_deref() {
-                            sockets::send_json_to(
-                                &self.state,
-                                hc,
-                                &ServerMessage::PairRequest { code: pair_code },
-                            );
+                            sockets::send_json_to(&self.state, hc, &ServerMessage::PairRequest);
                         }
                     }
                     Err(err) => {
@@ -552,11 +552,11 @@ impl RoomObject {
         }
     }
 
-    async fn handle_pair_decision(
+    async fn handle_pair_verify(
         &self,
         ws: &WebSocket,
         att: &WsAttachment,
-        accept: bool,
+        code: &str,
         room: &mut RoomState,
         now: u64,
     ) -> Result<()> {
@@ -564,8 +564,8 @@ impl RoomObject {
             let _ = ws.close(Some(1008), Some("forbidden"));
             return Ok(());
         }
-        match room.decide_pair(&att.conn_id, accept, now) {
-            Ok(PairDecisionResult::Confirmed { route_gen }) => {
+        match room.verify_pair_code(&att.conn_id, code, now) {
+            Ok(PairVerifyResult::Confirmed { route_gen }) => {
                 self.save_room(room).await?;
                 self.reschedule_alarm(room, now).await?;
                 self.broadcast_pair(
@@ -576,16 +576,20 @@ impl RoomObject {
                     },
                 );
             }
-            Ok(PairDecisionResult::Declined { controller_conn }) => {
+            Ok(PairVerifyResult::InvalidCode { remaining_attempts }) => {
+                self.save_room(room).await?;
+                sockets::send_json(ws, &ServerMessage::PairCodeInvalid { remaining_attempts });
+            }
+            Ok(PairVerifyResult::TooManyAttempts { controller_conn }) => {
                 self.save_room(room).await?;
                 self.reschedule_alarm(room, now).await?;
                 let rejected = ServerMessage::PairRejected {
-                    reason: "declined".to_string(),
+                    reason: "too_many_attempts".to_string(),
                 };
                 sockets::send_json(ws, &rejected);
                 if let Some(cc) = controller_conn.as_deref() {
                     sockets::send_json_to(&self.state, cc, &rejected);
-                    sockets::close_conn(&self.state, cc, 4003, "declined");
+                    sockets::close_conn(&self.state, cc, 4003, "too many attempts");
                 }
             }
             Err(RoomError::ConfirmExpired) => {
@@ -599,6 +603,102 @@ impl RoomObject {
                 );
                 if let Some(cc) = room.active_controller_conn.as_deref() {
                     sockets::close_conn(&self.state, cc, 4002, "confirm expired");
+                }
+            }
+            Err(_) => {
+                sockets::send_json(
+                    ws,
+                    &ServerMessage::Error {
+                        code: "invalid_phase".to_string(),
+                        message: "pairing not pending".to_string(),
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_pair_resend(
+        &self,
+        ws: &WebSocket,
+        att: &WsAttachment,
+        room: &mut RoomState,
+        now: u64,
+    ) -> Result<()> {
+        if att.role != PeerRole::Host {
+            let _ = ws.close(Some(1008), Some("forbidden"));
+            return Ok(());
+        }
+        let cfg = room_config(&self.env);
+        let new_code = generate_pair_code()?;
+        match room.resend_pair_code(&att.conn_id, new_code.clone(), now, cfg.confirm_ttl_ms) {
+            Ok(controller_conn) => {
+                self.save_room(room).await?;
+                self.reschedule_alarm(room, now).await?;
+                if let Some(cc) = controller_conn.as_deref() {
+                    sockets::send_json_to(
+                        &self.state,
+                        cc,
+                        &ServerMessage::PairCodeRefreshed { code: new_code },
+                    );
+                }
+                sockets::send_json(ws, &ServerMessage::PairCodeResent);
+            }
+            Err(RoomError::ResendLimitReached) => {
+                sockets::send_json(
+                    ws,
+                    &ServerMessage::Error {
+                        code: "resend_limit".to_string(),
+                        message: "resend limit reached".to_string(),
+                    },
+                );
+            }
+            Err(RoomError::ConfirmExpired) => {
+                self.save_room(room).await?;
+                self.reschedule_alarm(room, now).await?;
+                self.broadcast_pair(
+                    room,
+                    &ServerMessage::PairRejected {
+                        reason: "expired".to_string(),
+                    },
+                );
+                if let Some(cc) = room.active_controller_conn.as_deref() {
+                    sockets::close_conn(&self.state, cc, 4002, "confirm expired");
+                }
+            }
+            Err(_) => {
+                sockets::send_json(
+                    ws,
+                    &ServerMessage::Error {
+                        code: "invalid_phase".to_string(),
+                        message: "pairing not pending".to_string(),
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn handle_pair_cancel(
+        &self,
+        ws: &WebSocket,
+        att: &WsAttachment,
+        room: &mut RoomState,
+        now: u64,
+    ) -> Result<()> {
+        match room.cancel_pair(att.role, &att.conn_id, now) {
+            Ok((host_conn, controller_conn)) => {
+                self.save_room(room).await?;
+                self.reschedule_alarm(room, now).await?;
+                let rejected = ServerMessage::PairRejected {
+                    reason: "declined".to_string(),
+                };
+                if let Some(hc) = host_conn.as_deref() {
+                    sockets::send_json_to(&self.state, hc, &rejected);
+                }
+                if let Some(cc) = controller_conn.as_deref() {
+                    sockets::send_json_to(&self.state, cc, &rejected);
+                    sockets::close_conn(&self.state, cc, 4003, "declined");
                 }
             }
             Err(_) => {

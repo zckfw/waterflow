@@ -31,9 +31,11 @@ pub enum ClientMessage {
     AuthControllerResume {
         controller_secret: String,
     },
-    PairDecision {
-        accept: bool,
+    PairVerify {
+        code: String,
     },
+    PairResend,
+    PairCancel,
     SignalOffer {
         sdp: String,
     },
@@ -65,13 +67,18 @@ pub enum ServerMessage {
         route: RouteMode,
         route_gen: u16,
     },
-    PairRequest {
-        code: String,
-    },
+    PairRequest,
     PairPending {
         code: String,
         controller_secret: String,
     },
+    PairCodeInvalid {
+        remaining_attempts: u8,
+    },
+    PairCodeRefreshed {
+        code: String,
+    },
+    PairCodeResent,
     PairConfirmed {
         route: RouteMode,
         route_gen: u16,
@@ -335,4 +342,25 @@ pub fn format_pair_code(entropy: &[u8; 4]) -> String {
     let hi = raw / 1_000;
     let lo = raw % 1_000;
     format!("{hi:03} {lo:03}")
+}
+
+// Normaliza um código de 6 dígitos removendo espaços e exigindo apenas algarismos ASCII.
+pub fn normalize_pair_code(raw: &str) -> Option<[u8; 6]> {
+    let mut digits = [0u8; 6];
+    let mut count = 0usize;
+    for b in raw.bytes() {
+        if b.is_ascii_whitespace() {
+            continue;
+        }
+        if !b.is_ascii_digit() || count >= 6 {
+            return None;
+        }
+        digits[count] = b;
+        count += 1;
+    }
+    if count == 6 {
+        Some(digits)
+    } else {
+        None
+    }
 }

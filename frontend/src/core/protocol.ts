@@ -29,7 +29,9 @@ export type ClientMessage =
   | { type: 'auth_host'; host_secret: string }
   | { type: 'auth_controller'; invite_secret: string }
   | { type: 'auth_controller_resume'; controller_secret: string }
-  | { type: 'pair_decision'; accept: boolean }
+  | { type: 'pair_verify'; code: string }
+  | { type: 'pair_resend' }
+  | { type: 'pair_cancel' }
   | { type: 'signal_offer'; sdp: string }
   | { type: 'signal_answer'; sdp: string }
   | {
@@ -52,8 +54,11 @@ export type ServerMessage =
       route: RouteMode;
       route_gen: number;
     }
-  | { type: 'pair_request'; code: string }
+  | { type: 'pair_request' }
   | { type: 'pair_pending'; code: string; controller_secret: string }
+  | { type: 'pair_code_invalid'; remaining_attempts: number }
+  | { type: 'pair_code_refreshed'; code: string }
+  | { type: 'pair_code_resent' }
   | { type: 'pair_confirmed'; route: RouteMode; route_gen: number }
   | { type: 'pair_rejected'; reason: string }
   | { type: 'invite_expired' }
@@ -77,6 +82,11 @@ export interface DecodedPose {
   routeGen: number;
   seq: number;
   q: Quaternion;
+}
+
+export interface ParsedInvite {
+  roomId: string;
+  inviteSecret: string;
 }
 
 export function encodePosePacket(routeGen: number, seq: number, q: Quaternion): ArrayBuffer {
@@ -154,6 +164,37 @@ export function decodePosePacket(
 
 export function isValidToken(value: string): boolean {
   return value.length >= 16 && value.length <= 64 && /^[A-Za-z0-9_-]+$/.test(value);
+}
+
+// Extrai o par sala/convite de um fragmento "#<roomId>.<inviteSecret>".
+export function parseInviteFragment(rawHash: string): ParsedInvite | null {
+  const fragment = rawHash.startsWith('#') ? rawHash.slice(1) : rawHash;
+  const dotIdx = fragment.indexOf('.');
+  if (dotIdx <= 0) {
+    return null;
+  }
+  const roomId = fragment.slice(0, dotIdx);
+  const inviteSecret = fragment.slice(dotIdx + 1);
+  if (!isValidToken(roomId) || !isValidToken(inviteSecret)) {
+    return null;
+  }
+  return { roomId, inviteSecret };
+}
+
+// Valida se um QR lido pela câmera pertence à mesma origem e rota do controle.
+export function parseInviteUrl(raw: string, expectedOrigin: string): ParsedInvite | null {
+  try {
+    const parsed = new URL(raw.trim());
+    if (parsed.origin !== expectedOrigin) {
+      return null;
+    }
+    if (parsed.pathname !== '/c' && parsed.pathname !== '/c/' && parsed.pathname !== '/control') {
+      return null;
+    }
+    return parseInviteFragment(parsed.hash);
+  } catch {
+    return null;
+  }
 }
 
 export function parseServerMessage(raw: string): ServerMessage | null {

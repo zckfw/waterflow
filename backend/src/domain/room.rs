@@ -1,13 +1,17 @@
 use serde::{Deserialize, Serialize};
 
-use crate::domain::protocol::{constant_time_eq, PoseError, PosePacket, RouteMode};
+use crate::domain::protocol::{
+    constant_time_eq, normalize_pair_code, PoseError, PosePacket, RouteMode,
+};
 
 pub const DEFAULT_INVITE_TTL_MS: u64 = 120_000;
-pub const DEFAULT_CONFIRM_TTL_MS: u64 = 45_000;
+pub const DEFAULT_CONFIRM_TTL_MS: u64 = 90_000;
 pub const DEFAULT_WS_AUTH_TTL_MS: u64 = 5_000;
 pub const PEER_RECONNECT_TTL_MS: u64 = 8_000;
 pub const IDLE_ROOM_TTL_MS: u64 = 1_800_000;
 pub const ENDED_ROOM_TTL_MS: u64 = 300_000;
+pub const MAX_PAIR_VERIFY_ATTEMPTS: u8 = 5;
+pub const MAX_PAIR_RESENDS: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,6 +49,10 @@ pub struct RoomState {
     pub phase: RoomPhase,
     pub pair_code: Option<String>,
     pub confirm_expires_at_ms: Option<u64>,
+    #[serde(default)]
+    pub pair_verify_attempts: u8,
+    #[serde(default)]
+    pub pair_resend_count: u8,
     pub controller_secret: Option<String>,
     pub active_host_conn: Option<String>,
     pub active_controller_conn: Option<String>,
@@ -66,6 +74,7 @@ pub enum RoomError {
     NotPaired,
     InvalidPhase,
     ConfirmExpired,
+    ResendLimitReached,
     WrongRoom,
     RelayNotActive,
     NoAuthorizedHost,
@@ -73,9 +82,10 @@ pub enum RoomError {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PairDecisionResult {
+pub enum PairVerifyResult {
     Confirmed { route_gen: u16 },
-    Declined { controller_conn: Option<String> },
+    InvalidCode { remaining_attempts: u8 },
+    TooManyAttempts { controller_conn: Option<String> },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,6 +139,8 @@ impl RoomState {
             phase: RoomPhase::AwaitingPair,
             pair_code: None,
             confirm_expires_at_ms: None,
+            pair_verify_attempts: 0,
+            pair_resend_count: 0,
             controller_secret: None,
             active_host_conn: None,
             active_controller_conn: None,
@@ -162,6 +174,8 @@ impl RoomState {
         self.phase = RoomPhase::AwaitingPair;
         self.pair_code = None;
         self.confirm_expires_at_ms = None;
+        self.pair_verify_attempts = 0;
+        self.pair_resend_count = 0;
         self.controller_secret = None;
         self.peer_offline_since_ms = None;
         self.route = RouteMode::None;
@@ -218,6 +232,8 @@ impl RoomState {
         self.phase = RoomPhase::PendingConfirmation;
         self.pair_code = Some(pair_code);
         self.confirm_expires_at_ms = Some(now_ms.saturating_add(confirm_ttl_ms));
+        self.pair_verify_attempts = 0;
+        self.pair_resend_count = 0;
         self.controller_secret = Some(controller_secret);
         self.active_controller_conn = Some(conn_id);
         self.peer_offline_since_ms = None;
@@ -249,12 +265,13 @@ impl RoomState {
         Ok(previous)
     }
 
-    pub fn decide_pair(
+    // Valida o código de 6 dígitos digitado no computador com limite contra força bruta.
+    pub fn verify_pair_code(
         &mut self,
         host_conn_id: &str,
-        accept: bool,
+        provided_code: &str,
         now_ms: u64,
-    ) -> Result<PairDecisionResult, RoomError> {
+    ) -> Result<PairVerifyResult, RoomError> {
         if self.active_host_conn.as_deref() != Some(host_conn_id) {
             return Err(RoomError::Unauthorized);
         }
@@ -272,23 +289,106 @@ impl RoomState {
             return Err(RoomError::ConfirmExpired);
         }
 
-        self.confirm_expires_at_ms = None;
+        let expected = self
+            .pair_code
+            .as_deref()
+            .and_then(normalize_pair_code)
+            .ok_or(RoomError::InvalidPhase)?;
+        let provided = normalize_pair_code(provided_code);
         self.last_activity_ms = now_ms;
 
-        if accept {
+        if provided.is_some_and(|digits| constant_time_eq(&expected, &digits)) {
+            self.confirm_expires_at_ms = None;
+            self.pair_code = None;
+            self.pair_verify_attempts = 0;
             self.phase = RoomPhase::Paired;
             self.route = RouteMode::Direct;
             self.route_gen = self.route_gen.wrapping_add(1).max(1);
-            Ok(PairDecisionResult::Confirmed {
+            return Ok(PairVerifyResult::Confirmed {
                 route_gen: self.route_gen,
-            })
-        } else {
+            });
+        }
+
+        self.pair_verify_attempts = self.pair_verify_attempts.saturating_add(1);
+        if self.pair_verify_attempts >= MAX_PAIR_VERIFY_ATTEMPTS {
             self.phase = RoomPhase::Ended;
+            self.confirm_expires_at_ms = None;
             self.pair_code = None;
             self.controller_secret = None;
             let controller_conn = self.active_controller_conn.take();
-            Ok(PairDecisionResult::Declined { controller_conn })
+            return Ok(PairVerifyResult::TooManyAttempts { controller_conn });
         }
+
+        Ok(PairVerifyResult::InvalidCode {
+            remaining_attempts: MAX_PAIR_VERIFY_ATTEMPTS.saturating_sub(self.pair_verify_attempts),
+        })
+    }
+
+    // Gera um novo código de verificação para o iPhone já conectado durante a conferência.
+    pub fn resend_pair_code(
+        &mut self,
+        host_conn_id: &str,
+        new_code: String,
+        now_ms: u64,
+        confirm_ttl_ms: u64,
+    ) -> Result<Option<String>, RoomError> {
+        if self.active_host_conn.as_deref() != Some(host_conn_id) {
+            return Err(RoomError::Unauthorized);
+        }
+        if self.phase != RoomPhase::PendingConfirmation {
+            return Err(RoomError::InvalidPhase);
+        }
+        if self
+            .confirm_expires_at_ms
+            .is_some_and(|deadline| now_ms > deadline)
+        {
+            self.phase = RoomPhase::Ended;
+            self.confirm_expires_at_ms = None;
+            self.pair_code = None;
+            self.controller_secret = None;
+            return Err(RoomError::ConfirmExpired);
+        }
+        if self.pair_resend_count >= MAX_PAIR_RESENDS {
+            return Err(RoomError::ResendLimitReached);
+        }
+
+        self.pair_code = Some(new_code);
+        self.confirm_expires_at_ms = Some(now_ms.saturating_add(confirm_ttl_ms));
+        self.pair_verify_attempts = 0;
+        self.pair_resend_count = self.pair_resend_count.saturating_add(1);
+        self.last_activity_ms = now_ms;
+        Ok(self.active_controller_conn.clone())
+    }
+
+    // Permite recusar ou cancelar o pareamento pendente tanto pelo iPhone quanto pelo PC.
+    pub fn cancel_pair(
+        &mut self,
+        sender_role: PeerRole,
+        sender_conn_id: &str,
+        now_ms: u64,
+    ) -> Result<(Option<String>, Option<String>), RoomError> {
+        let authorized = match sender_role {
+            PeerRole::Host => self.active_host_conn.as_deref() == Some(sender_conn_id),
+            PeerRole::Controller => self.active_controller_conn.as_deref() == Some(sender_conn_id),
+            PeerRole::Pending => false,
+        };
+        if !authorized {
+            return Err(RoomError::Unauthorized);
+        }
+        if self.phase != RoomPhase::PendingConfirmation {
+            return Err(RoomError::InvalidPhase);
+        }
+
+        let host_conn = self.active_host_conn.clone();
+        let controller_conn = self.active_controller_conn.take();
+        self.phase = RoomPhase::Ended;
+        self.confirm_expires_at_ms = None;
+        self.pair_code = None;
+        self.pair_verify_attempts = 0;
+        self.pair_resend_count = 0;
+        self.controller_secret = None;
+        self.last_activity_ms = now_ms;
+        Ok((host_conn, controller_conn))
     }
 
     pub fn authorize_signal(
@@ -403,6 +503,8 @@ impl RoomState {
         self.route = RouteMode::None;
         self.pair_code = None;
         self.confirm_expires_at_ms = None;
+        self.pair_verify_attempts = 0;
+        self.pair_resend_count = 0;
         self.controller_secret = None;
         self.peer_offline_since_ms = None;
         let had_relay = self.relay_grant_id.take().is_some() || self.relay_queued;

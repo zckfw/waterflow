@@ -8,7 +8,7 @@ export interface QrSvgMatrix {
 export function buildLocalQrSvg(content: string): QrSvgMatrix {
   const result = encode(content, {
     ecc: 'M',
-    border: 4,
+    border: 2,
   });
 
   const size = result.size;

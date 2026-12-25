@@ -1,5 +1,5 @@
-import type { Quaternion, RouteMode, ServerMessage } from '../core/protocol';
-import { isValidToken, parseServerMessage } from '../core/protocol';
+import type { ParsedInvite, Quaternion, RouteMode, ServerMessage } from '../core/protocol';
+import { parseInviteFragment, parseServerMessage } from '../core/protocol';
 import type { SensorStatus } from './sensors';
 import { OrientationSensor } from './sensors';
 import {
@@ -18,15 +18,11 @@ import {
   WS_PING_INTERVAL_MS,
 } from './transport';
 
-export interface ParsedInvite {
-  roomId: string;
-  inviteSecret: string;
-}
-
 export type ControllerUiState =
   | { kind: 'missing_invite' }
   | { kind: 'connecting' }
-  | { kind: 'pairing'; code: string; motionEnabled: boolean; notice: string | null }
+  | { kind: 'pairing_request'; notice: string | null }
+  | { kind: 'verification_code'; code: string; dismissed: boolean; notice: string | null }
   | { kind: 'needs_motion'; notice: string | null }
   | { kind: 'linking' }
   | { kind: 'queued'; position: number }
@@ -34,7 +30,7 @@ export type ControllerUiState =
   | { kind: 'active'; turnWarningSec: number | null; notice: string | null }
   | { kind: 'turn_ended' }
   | { kind: 'invite_expired' }
-  | { kind: 'ended'; message: string }
+  | { kind: 'ended'; title: string }
   | { kind: 'unavailable' };
 
 let cachedInvite: ParsedInvite | null | undefined;
@@ -45,28 +41,12 @@ export function consumeInviteFromHashOnce(): ParsedInvite | null {
     return cachedInvite;
   }
 
-  const rawHash = window.location.hash.startsWith('#')
-    ? window.location.hash.slice(1)
-    : window.location.hash;
-
-  if (window.location.hash) {
+  const rawHash = window.location.hash;
+  if (rawHash) {
     window.history.replaceState(null, '', '/c');
   }
 
-  const dotIdx = rawHash.indexOf('.');
-  if (dotIdx <= 0) {
-    cachedInvite = null;
-    return null;
-  }
-
-  const roomId = rawHash.slice(0, dotIdx);
-  const inviteSecret = rawHash.slice(dotIdx + 1);
-  if (!isValidToken(roomId) || !isValidToken(inviteSecret)) {
-    cachedInvite = null;
-    return null;
-  }
-
-  cachedInvite = { roomId, inviteSecret };
+  cachedInvite = parseInviteFragment(rawHash);
   return cachedInvite;
 }
 
@@ -79,6 +59,8 @@ export class ControllerTransport {
   private inviteSecret: string | null = null;
   private controllerSecret: string | null = null;
   private pairCode: string | null = null;
+  private pairingAllowed = false;
+  private codeDismissed = false;
 
   private ws: WebSocket | null = null;
   private wsPingTimerId: number | null = null;
@@ -132,14 +114,80 @@ export class ControllerTransport {
       this.emitState({ kind: 'missing_invite' });
       return;
     }
+    this.startWithInvite(invite);
+  }
 
+  // Inicia um novo pareamento diretamente a partir do scanner de câmera embutido.
+  startWithInvite(invite: ParsedInvite): void {
+    if (this.disposed) {
+      return;
+    }
+    this.resetInternalState(false);
     this.roomId = invite.roomId;
     this.inviteSecret = invite.inviteSecret;
     this.emitState({ kind: 'connecting' });
     this.openWebSocket();
   }
 
-  // Deve ser chamado direto no clique para o iOS aceitar requestPermission no gesto.
+  returnToStart(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.resetInternalState(false);
+    this.emitState({ kind: 'missing_invite' });
+  }
+
+  // Deve ser chamado direto no toque em "Allow" para o iOS aceitar requestPermission no gesto.
+  async allowPairingFromGesture(): Promise<void> {
+    const perm = await this.sensor.requestPermissionFromGesture();
+    if (this.disposed) {
+      return;
+    }
+
+    if (!perm.ok) {
+      this.motionEnabled = false;
+      this.sensorReady = false;
+      this.sensorNotice =
+        perm.reason === 'unsupported'
+          ? 'Orientation sensors are unavailable in this browser.'
+          : 'Motion permission was denied. Allow access and try again.';
+      this.syncUiState();
+      return;
+    }
+
+    this.pairingAllowed = true;
+    this.codeDismissed = false;
+    this.motionEnabled = true;
+    this.sensorNotice = null;
+    this.sensor.start(this.handleSensorPose, this.handleSensorStatus);
+    this.syncUiState();
+  }
+
+  declinePairing(): void {
+    if (this.disposed) {
+      return;
+    }
+    sendControlJson(this.ws, { type: 'pair_cancel' });
+    this.stopAllAndEnd('Pairing Cancelled', true);
+  }
+
+  dismissCodeCard(): void {
+    if (this.disposed || this.paired) {
+      return;
+    }
+    this.codeDismissed = true;
+    this.syncUiState();
+  }
+
+  showCodeCard(): void {
+    if (this.disposed || this.paired) {
+      return;
+    }
+    this.codeDismissed = false;
+    this.syncUiState();
+  }
+
+  // Fallback para reativar sensores caso a sessão já esteja pareada sem amostras válidas.
   async activateMotionFromGesture(): Promise<void> {
     const perm = await this.sensor.requestPermissionFromGesture();
     if (this.disposed) {
@@ -177,7 +225,7 @@ export class ControllerTransport {
       return;
     }
     sendControlJson(this.ws, { type: 'relay_leave' });
-    this.stopAllAndEnd('Session ended.', true);
+    this.stopAllAndEnd('Session Ended', true);
   }
 
   rejoinQueue(): void {
@@ -195,7 +243,7 @@ export class ControllerTransport {
     // Envia BYE pelo DataChannel e disconnect pelo WSS com breve janela de flush no iOS.
     this.sendDcBye();
     sendControlJson(this.ws, { type: 'disconnect' });
-    this.stopAllAndEnd('Disconnected.', true);
+    this.stopAllAndEnd('Session Ended', true);
   }
 
   dispose(): void {
@@ -206,13 +254,10 @@ export class ControllerTransport {
     if (this.paired) {
       this.sendDcBye();
       sendControlJson(this.ws, { type: 'disconnect' });
+    } else if (this.pairCode) {
+      sendControlJson(this.ws, { type: 'pair_cancel' });
     }
-    this.sensor.stop();
-    this.transmitter.stop();
-    this.closeWebRtc();
-    this.closeWebSocket(false);
-    this.inviteSecret = null;
-    this.controllerSecret = null;
+    this.resetInternalState(false);
   }
 
   private sendDcBye(): void {
@@ -298,7 +343,7 @@ export class ControllerTransport {
         invite_secret: invite,
       });
     } else {
-      this.stopAllAndEnd('Scan a new QR on your computer.', false);
+      this.stopAllAndEnd('Session Ended', false);
       return;
     }
 
@@ -329,6 +374,9 @@ export class ControllerTransport {
     }
 
     if (event.code === 4003 || event.code === 4002 || event.code === 4001) {
+      if (this.currentState.kind === 'connecting') {
+        this.emitState({ kind: 'unavailable' });
+      }
       return;
     }
 
@@ -346,7 +394,7 @@ export class ControllerTransport {
       const delay = backoffDelayMs(this.wsReconnectAttempt);
       this.wsReconnectTimerId = window.setTimeout(this.handleWsReconnectTimer, delay);
     } else if (!directHealthy) {
-      this.stopAllAndEnd('Connection closed.', false);
+      this.stopAllAndEnd('Session Ended', false);
     }
   };
 
@@ -373,6 +421,15 @@ export class ControllerTransport {
       case 'pair_pending': {
         this.pairCode = msg.code;
         this.controllerSecret = msg.controller_secret;
+        this.pairingAllowed = false;
+        this.codeDismissed = false;
+        this.syncUiState();
+        break;
+      }
+
+      case 'pair_code_refreshed': {
+        this.pairCode = msg.code;
+        this.codeDismissed = false;
         this.syncUiState();
         break;
       }
@@ -394,12 +451,13 @@ export class ControllerTransport {
       }
 
       case 'pair_rejected': {
-        this.stopAllAndEnd(
+        const title =
           msg.reason === 'expired'
-            ? 'Pairing expired. Scan a new QR on your computer.'
-            : 'Pairing was declined on your computer.',
-          false,
-        );
+            ? 'Pairing Expired'
+            : msg.reason === 'too_many_attempts'
+              ? 'Too Many Attempts'
+              : 'Pairing Cancelled';
+        this.stopAllAndEnd(title, false);
         break;
       }
 
@@ -476,32 +534,30 @@ export class ControllerTransport {
       }
 
       case 'session_ended': {
-        this.stopAllAndEnd('Session ended.', false);
+        this.stopAllAndEnd('Session Ended', false);
         break;
       }
 
       case 'error': {
         if (msg.code === 'invite_expired' || msg.code === 'room_full') {
-          this.sensor.stop();
-          this.transmitter.stop();
-          this.closeWebRtc();
-          this.closeWebSocket(false);
+          this.resetInternalState(false);
           this.emitState({ kind: 'invite_expired' });
         } else if (msg.code === 'relay_unavailable') {
           this.relayRequested = false;
           this.emitState({ kind: 'relay_full' });
         } else if (!this.paired) {
-          this.sensor.stop();
-          this.transmitter.stop();
+          this.resetInternalState(false);
           this.emitState({ kind: 'unavailable' });
         } else {
-          this.stopAllAndEnd('Connection closed.', false);
+          this.stopAllAndEnd('Session Ended', false);
         }
         break;
       }
 
       case 'host_ready':
       case 'pair_request':
+      case 'pair_code_invalid':
+      case 'pair_code_resent':
       case 'invite_expired':
       case 'signal_answer':
         break;
@@ -713,7 +769,7 @@ export class ControllerTransport {
           backoffDelayMs(this.wsReconnectAttempt),
         );
       } else {
-        this.stopAllAndEnd('Connection closed.', false);
+        this.stopAllAndEnd('Session Ended', false);
       }
     }
   }
@@ -759,12 +815,19 @@ export class ControllerTransport {
     }
     if (!this.paired) {
       if (this.pairCode) {
-        this.emitState({
-          kind: 'pairing',
-          code: this.pairCode,
-          motionEnabled: this.motionEnabled,
-          notice: this.sensorNotice,
-        });
+        if (!this.pairingAllowed) {
+          this.emitState({
+            kind: 'pairing_request',
+            notice: this.sensorNotice,
+          });
+        } else {
+          this.emitState({
+            kind: 'verification_code',
+            code: this.pairCode,
+            dismissed: this.codeDismissed,
+            notice: this.sensorNotice,
+          });
+        }
       }
       return;
     }
@@ -790,14 +853,25 @@ export class ControllerTransport {
     });
   }
 
-  private stopAllAndEnd(message: string, flushWs: boolean): void {
+  private resetInternalState(flushWs: boolean): void {
     this.paired = false;
+    this.pairingAllowed = false;
+    this.codeDismissed = false;
     this.channelReady = false;
     this.queuedPosition = null;
     this.activeRoute = 'none';
     this.activeRouteGen = 0;
+    this.turnWarningSec = null;
     this.relayRequested = false;
+    this.motionEnabled = false;
+    this.sensorReady = false;
+    this.sensorNotice = null;
+    this.latestPose = null;
+    this.roomId = null;
+    this.inviteSecret = null;
     this.controllerSecret = null;
+    this.pairCode = null;
+    this.wsReconnectAttempt = 0;
     this.sensor.stop();
     this.transmitter.stop();
     this.clearDirectFallbackTimer();
@@ -805,8 +879,12 @@ export class ControllerTransport {
     this.clearDcKeepalive();
     this.closeWebRtc();
     this.closeWebSocket(flushWs);
+  }
+
+  private stopAllAndEnd(title: string, flushWs: boolean): void {
+    this.resetInternalState(flushWs);
     if (!this.disposed) {
-      this.emitState({ kind: 'ended', message });
+      this.emitState({ kind: 'ended', title });
     }
   }
 

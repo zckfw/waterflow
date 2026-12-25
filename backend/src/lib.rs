@@ -23,7 +23,7 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
 mod tests {
     use crate::domain::protocol::{PosePacket, PACKET_TYPE_POSE, PROTOCOL_VERSION};
     use crate::domain::queue::{EnqueueOutcome, QueueConfig, RelayQueueState};
-    use crate::domain::room::{PairDecisionResult, PeerRole, RoomError, RoomState};
+    use crate::domain::room::{PairVerifyResult, PeerRole, RoomError, RoomState};
 
     #[test]
     fn pairing_single_invite_requires_confirmation_and_blocks_reuse() {
@@ -89,10 +89,19 @@ mod tests {
             Err(RoomError::InviteConsumed)
         );
 
-        // Após confirmação do par, o convite continua bloqueado contra reuso.
+        // Código incorreto não confirma o par; reenvio atualiza o código e código válido autoriza.
         assert_eq!(
-            room.decide_pair("host-1", true, now + 1_000),
-            Ok(PairDecisionResult::Confirmed { route_gen: 1 })
+            room.verify_pair_code("host-1", "000000", now + 800),
+            Ok(PairVerifyResult::InvalidCode {
+                remaining_attempts: 4
+            })
+        );
+        assert!(room
+            .resend_pair_code("host-1", "789 012".to_string(), now + 900, 90_000)
+            .is_ok());
+        assert_eq!(
+            room.verify_pair_code("host-1", "789012", now + 1_000),
+            Ok(PairVerifyResult::Confirmed { route_gen: 1 })
         );
         assert_eq!(
             room.authenticate_controller(
@@ -101,7 +110,7 @@ mod tests {
                 "999 000".to_string(),
                 "ctrl_secret_third_1234567890".to_string(),
                 now + 1_500,
-                45_000,
+                90_000,
             ),
             Err(RoomError::InviteConsumed)
         );
@@ -138,7 +147,7 @@ mod tests {
                 45_000,
             )
             .is_ok());
-        assert!(room_a.decide_pair("host-A", true, now + 200).is_ok());
+        assert!(room_a.verify_pair_code("host-A", "111222", now + 200).is_ok());
         let route_gen_a = room_a
             .activate_relay("grant-A".to_string(), now + 300)
             .unwrap_or(0);
@@ -157,7 +166,7 @@ mod tests {
                 45_000,
             )
             .is_ok());
-        assert!(room_b.decide_pair("host-B", true, now + 200).is_ok());
+        assert!(room_b.verify_pair_code("host-B", "333444", now + 200).is_ok());
         assert!(room_b
             .activate_relay("grant-B".to_string(), now + 300)
             .is_ok());
