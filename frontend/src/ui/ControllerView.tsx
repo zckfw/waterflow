@@ -85,7 +85,15 @@ export function ControllerView() {
       }
     };
 
+    const handlePageShow = (event: PageTransitionEvent): void => {
+      if (event.persisted) {
+        setScannerOpen(false);
+        controller.returnToStart();
+      }
+    };
+
     window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pageshow', handlePageShow);
     window.addEventListener('hashchange', handleHashChange);
     if (isNew) {
       controller.start();
@@ -93,6 +101,7 @@ export function ControllerView() {
 
     return () => {
       window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', handlePageShow);
       window.removeEventListener('hashchange', handleHashChange);
       releaseController(controller);
     };
@@ -411,7 +420,11 @@ export function ControllerView() {
         <section className="apple-card apple-card-mobile" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Relay Turn Ended</h1>
-            <p className="card-body">Another session is waiting in the relay queue.</p>
+            <p className="card-body">
+              {uiState.reason === 'session_limit'
+                ? 'The maximum relay session duration was reached.'
+                : 'Another session is waiting in the relay queue.'}
+            </p>
           </div>
 
           <div className="card-actions">

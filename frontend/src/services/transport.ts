@@ -1,5 +1,5 @@
 import type { ClientMessage, Quaternion, RouteMode } from '../core/protocol';
-import { encodePosePacket } from '../core/protocol';
+import { encodePosePacket, POSE_PACKET_LEN } from '../core/protocol';
 
 export const RTC_CONFIG: RTCConfiguration = {
   iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],
@@ -15,7 +15,10 @@ export const DC_SILENCE_CHECK_MS = 9_000;
 export const DIRECT_MIN_INTERVAL_MS = 1000 / 30;
 export const RELAY_MIN_INTERVAL_MS = 1000 / 20;
 export const MAX_BUFFERED_BYTES = 64;
+export const MAX_POSE_AGE_MS = 250;
 export const MAX_TRANSIENT_RETRIES = 3;
+
+const RETRY_BASE_DELAYS_MS = [500, 1_200, 2_400] as const;
 
 // Quadros curtos no DataChannel: 1 B para keepalive e 2 B para encerramento imediato.
 export const DC_KEEPALIVE_FRAME = new Uint8Array([0x00]);
@@ -34,8 +37,10 @@ export function buildWsUrl(roomId: string): string {
   return `${proto}//${window.location.host}/api/ws?room=${encodeURIComponent(roomId)}`;
 }
 
+// Soma das 3 tentativas fica dentro da janela de 8 s de tolerância do servidor.
 export function backoffDelayMs(attempt: number): number {
-  const base = 1_000 * 2 ** Math.max(0, attempt - 1);
+  const idx = Math.max(0, Math.min(RETRY_BASE_DELAYS_MS.length - 1, attempt - 1));
+  const base = RETRY_BASE_DELAYS_MS[idx] ?? 2_400;
   const jitter = (Math.random() * 0.4 - 0.2) * base;
   return Math.round(base + jitter);
 }
@@ -61,13 +66,14 @@ export function parseRetryAfterSeconds(response: Response): number | null {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 }
 
-// Transmissor com limite de frequência (30 Hz WebRTC / 20 Hz WSS) e descarte sob congestionamento.
+// Transmissor com limite de frequência (30 Hz WebRTC / 20 Hz WSS), teto de buffer e expiração.
 export class PoseTransmitter {
   private route: RouteMode = 'none';
   private routeGen = 0;
   private seq = 0;
   private lastSentAt = 0;
   private pendingPose: Quaternion | null = null;
+  private pendingPoseAt = 0;
   private flushTimerId: number | null = null;
   private dc: RTCDataChannel | null = null;
   private ws: WebSocket | null = null;
@@ -80,6 +86,7 @@ export class PoseTransmitter {
   ): void {
     this.clearFlushTimer();
     this.pendingPose = null;
+    this.pendingPoseAt = 0;
     if (this.route !== route || this.routeGen !== routeGen) {
       this.seq = 0;
       this.lastSentAt = 0;
@@ -106,11 +113,13 @@ export class PoseTransmitter {
 
     if (elapsed >= minInterval && this.trySendNow(pose, now)) {
       this.pendingPose = null;
+      this.pendingPoseAt = 0;
       return;
     }
 
-    // Substitui qualquer amostra pendente pela mais recente sem enfileirar atraso.
+    // Substitui qualquer amostra pendente pela mais recente e registra a hora de captura.
     this.pendingPose = pose;
+    this.pendingPoseAt = now;
     const waitMs = Math.max(8, Math.ceil(minInterval - elapsed));
     if (this.flushTimerId === null) {
       this.flushTimerId = window.setTimeout(this.handleFlush, waitMs);
@@ -120,6 +129,7 @@ export class PoseTransmitter {
   stop(): void {
     this.clearFlushTimer();
     this.pendingPose = null;
+    this.pendingPoseAt = 0;
     this.route = 'none';
     this.routeGen = 0;
     this.dc = null;
@@ -133,6 +143,13 @@ export class PoseTransmitter {
     }
 
     const now = performance.now();
+    // Descarta pose vencida para não reproduzir movimento antigo após congestionamento.
+    if (now - this.pendingPoseAt > MAX_POSE_AGE_MS) {
+      this.pendingPose = null;
+      this.pendingPoseAt = 0;
+      return;
+    }
+
     const minInterval = this.route === 'direct' ? DIRECT_MIN_INTERVAL_MS : RELAY_MIN_INTERVAL_MS;
     const elapsed = now - this.lastSentAt;
     if (elapsed < minInterval) {
@@ -145,8 +162,8 @@ export class PoseTransmitter {
 
     if (this.trySendNow(this.pendingPose, now)) {
       this.pendingPose = null;
+      this.pendingPoseAt = 0;
     } else if (this.isChannelOpen()) {
-      // Canal congestionado; tenta novamente no próximo intervalo com a pose mais recente.
       this.flushTimerId = window.setTimeout(this.handleFlush, Math.ceil(minInterval));
     }
   };
@@ -164,7 +181,7 @@ export class PoseTransmitter {
   private trySendNow(pose: Quaternion, now: number): boolean {
     if (this.route === 'direct') {
       const dc = this.dc;
-      if (dc?.readyState !== 'open' || dc.bufferedAmount > MAX_BUFFERED_BYTES) {
+      if (dc?.readyState !== 'open' || dc.bufferedAmount + POSE_PACKET_LEN > MAX_BUFFERED_BYTES) {
         return false;
       }
       this.seq = (this.seq + 1) >>> 0;
@@ -182,7 +199,10 @@ export class PoseTransmitter {
 
     if (this.route === 'relay') {
       const ws = this.ws;
-      if (ws?.readyState !== WebSocket.OPEN || ws.bufferedAmount > MAX_BUFFERED_BYTES) {
+      if (
+        ws?.readyState !== WebSocket.OPEN ||
+        ws.bufferedAmount + POSE_PACKET_LEN > MAX_BUFFERED_BYTES
+      ) {
         return false;
       }
       this.seq = (this.seq + 1) >>> 0;

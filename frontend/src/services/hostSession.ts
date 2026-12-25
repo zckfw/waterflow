@@ -44,8 +44,8 @@ export type HostUiState =
   | { kind: 'queued'; position: number }
   | { kind: 'relay_full' }
   | { kind: 'active'; turnWarningSec: number | null }
-  | { kind: 'turn_ended' }
-  | { kind: 'invite_expired'; lastInviteUrl: string | null }
+  | { kind: 'turn_ended'; reason: 'queue_turn' | 'session_limit' }
+  | { kind: 'invite_expired' }
   | { kind: 'session_ended'; title: string }
   | { kind: 'unavailable'; retryAfterSec: number | null };
 
@@ -64,15 +64,18 @@ export class HostTransport {
   private roomId: string | null = null;
   private hostSecret: string | null = null;
   private inviteSecret: string | null = null;
-  private lastInviteUrl: string | null = null;
   private inviteExpiresAtMs = 0;
   private inviteDurationMs = DEFAULT_INVITE_DURATION_MS;
   private localInviteTimerId: number | null = null;
+  private roomOpGen = 0;
+  private renewInFlight = false;
+  private sessionGen = 0;
 
   private ws: WebSocket | null = null;
   private wsPingTimerId: number | null = null;
   private wsReconnectTimerId: number | null = null;
   private wsReconnectAttempt = 0;
+  private lastWsPongAt = 0;
   private resendCooldownTimerId: number | null = null;
   private resendLimitHit = false;
 
@@ -93,6 +96,7 @@ export class HostTransport {
   private hasFirstPose = false;
   private turnWarningSec: number | null = null;
   private relayRequested = false;
+  private wantsRelay = false;
 
   constructor(callbacks: HostTransportCallbacks) {
     this.callbacks = callbacks;
@@ -117,30 +121,36 @@ export class HostTransport {
   }
 
   async renewInvite(): Promise<void> {
-    if (this.disposed) {
+    if (this.disposed || this.renewInFlight) {
       return;
     }
-    if (this.paired) {
-      sendControlJson(this.ws, { type: 'disconnect' });
-    }
+    this.renewInFlight = true;
+    const opGen = ++this.roomOpGen;
+
     this.resetSessionTransport();
     this.clearLocalInviteTimer();
     this.clearResendCooldownTimer();
     this.resendLimitHit = false;
 
     if (!this.roomId || !this.hostSecret) {
+      this.renewInFlight = false;
       this.emitState({ kind: 'loading' });
       await this.createRoomOnce();
       return;
     }
 
     try {
+      // O POST /renew já invalida a sessão anterior no servidor de forma atômica.
       const resp = await fetch(`/api/rooms/${encodeURIComponent(this.roomId)}/renew`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ host_secret: this.hostSecret }),
         cache: 'no-store',
       });
+
+      if (this.disposed || opGen !== this.roomOpGen) {
+        return;
+      }
 
       if (resp.status === 429) {
         this.emitState({
@@ -151,6 +161,7 @@ export class HostTransport {
       }
 
       if (resp.status === 410 || resp.status === 404) {
+        this.renewInFlight = false;
         this.emitState({ kind: 'loading' });
         await this.createRoomOnce();
         return;
@@ -162,7 +173,7 @@ export class HostTransport {
       }
 
       const data = (await resp.json()) as RenewInviteResponse;
-      if (this.disposed) {
+      if (this.disposed || opGen !== this.roomOpGen) {
         return;
       }
       this.inviteSecret = data.invite_secret;
@@ -176,8 +187,12 @@ export class HostTransport {
         this.openWebSocket();
       }
     } catch {
-      if (!this.disposed) {
+      if (!this.disposed && opGen === this.roomOpGen) {
         this.emitState({ kind: 'unavailable', retryAfterSec: null });
+      }
+    } finally {
+      if (opGen === this.roomOpGen) {
+        this.renewInFlight = false;
       }
     }
   }
@@ -191,7 +206,13 @@ export class HostTransport {
       error: null,
       submitting: true,
     });
-    sendControlJson(this.ws, { type: 'pair_verify', code });
+    if (!sendControlJson(this.ws, { type: 'pair_verify', code })) {
+      this.emitState({
+        ...this.currentState,
+        error: 'Connection interrupted. Try again.',
+        submitting: false,
+      });
+    }
   }
 
   resendPairCode(): void {
@@ -203,13 +224,21 @@ export class HostTransport {
     ) {
       return;
     }
+    const prev = this.currentState;
     this.emitState({
-      ...this.currentState,
+      ...prev,
       error: null,
       statusNotice: 'Sending a new code…',
       resendDisabled: true,
     });
-    sendControlJson(this.ws, { type: 'pair_resend' });
+    if (!sendControlJson(this.ws, { type: 'pair_resend' })) {
+      this.emitState({
+        ...prev,
+        error: 'Connection interrupted. Try again.',
+        statusNotice: null,
+        resendDisabled: false,
+      });
+    }
   }
 
   cancelPair(): void {
@@ -225,15 +254,21 @@ export class HostTransport {
     if (this.disposed) {
       return;
     }
-    sendControlJson(this.ws, { type: 'relay_leave' });
+    if (!sendControlJson(this.ws, { type: 'relay_leave' })) {
+      this.endToPairing('Session Ended');
+    }
   }
 
   rejoinQueue(): void {
     if (this.disposed) {
       return;
     }
+    this.wantsRelay = true;
     this.relayRequested = true;
-    sendControlJson(this.ws, { type: 'relay_request' });
+    if (!sendControlJson(this.ws, { type: 'relay_request' })) {
+      this.relayRequested = false;
+      this.scheduleWsReconnect();
+    }
   }
 
   dispose(): void {
@@ -241,6 +276,7 @@ export class HostTransport {
       return;
     }
     this.disposed = true;
+    this.roomOpGen += 1;
     if (this.paired) {
       sendControlJson(this.ws, { type: 'disconnect' });
     }
@@ -251,10 +287,10 @@ export class HostTransport {
     this.roomId = null;
     this.hostSecret = null;
     this.inviteSecret = null;
-    this.lastInviteUrl = null;
   }
 
   private async createRoomOnce(): Promise<void> {
+    const opGen = ++this.roomOpGen;
     this.closeWebSocket();
     this.resetSessionTransport();
     this.clearLocalInviteTimer();
@@ -266,6 +302,10 @@ export class HostTransport {
         method: 'POST',
         cache: 'no-store',
       });
+
+      if (this.disposed || opGen !== this.roomOpGen) {
+        return;
+      }
 
       if (resp.status === 429) {
         this.emitState({
@@ -281,7 +321,7 @@ export class HostTransport {
       }
 
       const data = (await resp.json()) as CreateRoomResponse;
-      if (this.disposed) {
+      if (this.disposed || opGen !== this.roomOpGen) {
         return;
       }
 
@@ -294,7 +334,7 @@ export class HostTransport {
       this.wsReconnectAttempt = 0;
       this.openWebSocket();
     } catch {
-      if (!this.disposed) {
+      if (!this.disposed && opGen === this.roomOpGen) {
         this.emitState({ kind: 'unavailable', retryAfterSec: null });
       }
     }
@@ -361,7 +401,7 @@ export class HostTransport {
     if (this.disposed || !this.hostSecret) {
       return;
     }
-    this.wsReconnectAttempt = 0;
+    this.lastWsPongAt = performance.now();
     sendControlJson(this.ws, {
       type: 'auth_host',
       host_secret: this.hostSecret,
@@ -412,6 +452,13 @@ export class HostTransport {
   };
 
   private scheduleWsReconnect(): void {
+    // Centraliza em um único timer para evitar agendamentos duplicados.
+    if (this.disposed || this.wsReconnectTimerId !== null) {
+      return;
+    }
+    if (this.wsReconnectAttempt >= MAX_TRANSIENT_RETRIES) {
+      return;
+    }
     this.wsReconnectAttempt += 1;
     const delay = backoffDelayMs(this.wsReconnectAttempt);
     this.wsReconnectTimerId = window.setTimeout(this.handleWsReconnectTimer, delay);
@@ -436,7 +483,11 @@ export class HostTransport {
       return;
     }
 
-    if (typeof event.data !== 'string' || event.data === 'pong') {
+    if (typeof event.data !== 'string') {
+      return;
+    }
+    if (event.data === 'pong') {
+      this.lastWsPongAt = performance.now();
       return;
     }
 
@@ -450,12 +501,21 @@ export class HostTransport {
   private handleServerMessage(msg: ServerMessage): void {
     switch (msg.type) {
       case 'host_ready': {
+        this.wsReconnectAttempt = 0;
         if (msg.paired) {
           this.paired = true;
           this.activeRoute = msg.route;
           this.activeRouteGen = msg.route_gen;
           if (!this.hasFirstPose) {
             this.emitState({ kind: 'paired_waiting_pose' });
+          }
+          // Reconcilia intenção de fallback acumulada enquanto o WSS reconectava.
+          const dcOpen = this.dc !== null && this.dc.readyState === 'open';
+          if (this.wantsRelay && this.activeRoute !== 'relay' && !dcOpen) {
+            this.relayRequested = true;
+            sendControlJson(this.ws, { type: 'relay_request' });
+          } else if (dcOpen && this.activeRoute === 'direct') {
+            sendControlJson(this.ws, { type: 'direct_ready' });
           }
         } else if (msg.invite_expires_in_ms > 0) {
           this.inviteDurationMs = Math.max(this.inviteDurationMs, msg.invite_expires_in_ms);
@@ -522,12 +582,14 @@ export class HostTransport {
 
       case 'pair_confirmed': {
         this.clearResendCooldownTimer();
+        this.sessionGen += 1;
         this.paired = true;
         this.activeRoute = msg.route;
         this.activeRouteGen = msg.route_gen;
         this.lastSeq = null;
         this.hasFirstPose = false;
         this.relayRequested = false;
+        this.wantsRelay = false;
         this.emitState({ kind: 'paired_waiting_pose' });
         void this.startWebRtcOffer();
         break;
@@ -564,10 +626,15 @@ export class HostTransport {
       }
 
       case 'route_change': {
+        const prevRouteGen = this.activeRouteGen;
         this.activeRoute = msg.route;
         this.activeRouteGen = msg.route_gen;
-        this.lastSeq = null;
+        if (msg.route_gen !== prevRouteGen) {
+          this.lastSeq = null;
+        }
         this.turnWarningSec = null;
+        this.relayRequested = false;
+        this.wantsRelay = false;
         sendControlJson(this.ws, { type: 'route_ack', route_gen: msg.route_gen });
 
         if (msg.route === 'relay') {
@@ -591,12 +658,20 @@ export class HostTransport {
 
       case 'relay_full': {
         this.relayRequested = false;
+        this.wantsRelay = false;
         this.callbacks.onFreeze();
         this.emitState({ kind: 'relay_full' });
         break;
       }
 
       case 'relay_turn_warning': {
+        if (msg.remaining_ms === 0) {
+          this.turnWarningSec = null;
+          if (this.hasFirstPose) {
+            this.emitState({ kind: 'active', turnWarningSec: null });
+          }
+          break;
+        }
         const secs = Math.max(1, Math.ceil(msg.remaining_ms / 1000));
         this.turnWarningSec = secs;
         if (this.hasFirstPose) {
@@ -608,9 +683,14 @@ export class HostTransport {
       case 'relay_turn_ended': {
         this.activeRoute = 'none';
         this.relayRequested = false;
+        this.wantsRelay = false;
         this.hasFirstPose = false;
+        this.turnWarningSec = null;
         this.callbacks.onFreeze();
-        this.emitState({ kind: 'turn_ended' });
+        this.emitState({
+          kind: 'turn_ended',
+          reason: msg.reason === 'session_limit' ? 'session_limit' : 'queue_turn',
+        });
         break;
       }
 
@@ -634,6 +714,7 @@ export class HostTransport {
           this.emitState({ kind: 'unavailable', retryAfterSec: null });
         } else if (msg.code === 'relay_unavailable') {
           this.relayRequested = false;
+          this.wantsRelay = false;
           this.emitState({ kind: 'relay_full' });
         } else {
           this.endToPairing('Session Ended');
@@ -668,10 +749,7 @@ export class HostTransport {
   private emitInviteExpired(): void {
     this.inviteSecret = null;
     this.clearLocalInviteTimer();
-    this.emitState({
-      kind: 'invite_expired',
-      lastInviteUrl: this.lastInviteUrl,
-    });
+    this.emitState({ kind: 'invite_expired' });
   }
 
   private async startWebRtcOffer(): Promise<void> {
@@ -679,20 +757,34 @@ export class HostTransport {
     this.pendingRemoteIce = [];
     this.remoteDescriptionSet = false;
 
-    const pc = new RTCPeerConnection(RTC_CONFIG);
-    pc.addEventListener('icecandidate', this.handleLocalIceCandidate);
-    pc.addEventListener('iceconnectionstatechange', this.handleIceConnectionStateChange);
-    this.pc = pc;
+    const sessionGen = this.sessionGen;
+    let pc: RTCPeerConnection;
+    try {
+      if (typeof RTCPeerConnection === 'undefined') {
+        this.requestRelayFallback();
+        return;
+      }
+      pc = new RTCPeerConnection(RTC_CONFIG);
+      pc.addEventListener('icecandidate', this.handleLocalIceCandidate);
+      pc.addEventListener('iceconnectionstatechange', this.handleIceConnectionStateChange);
+      this.pc = pc;
 
-    const dc = pc.createDataChannel('pose', {
-      ordered: false,
-      maxRetransmits: 0,
-    });
-    dc.binaryType = 'arraybuffer';
-    dc.addEventListener('open', this.handleDataChannelOpen);
-    dc.addEventListener('close', this.handleDataChannelClose);
-    dc.addEventListener('message', this.handleDataChannelMessage);
-    this.dc = dc;
+      const dc = pc.createDataChannel('pose', {
+        ordered: false,
+        maxRetransmits: 0,
+      });
+      dc.binaryType = 'arraybuffer';
+      dc.addEventListener('open', this.handleDataChannelOpen);
+      dc.addEventListener('close', this.handleDataChannelClose);
+      dc.addEventListener('message', this.handleDataChannelMessage);
+      this.dc = dc;
+    } catch {
+      if (!this.disposed && sessionGen === this.sessionGen) {
+        this.closeWebRtc();
+        this.requestRelayFallback();
+      }
+      return;
+    }
 
     this.directFallbackTimerId = window.setTimeout(
       this.handleDirectFallbackTimeout,
@@ -701,29 +793,40 @@ export class HostTransport {
 
     try {
       const offer = await pc.createOffer();
-      if (this.disposed || this.pc !== pc) {
+      if (this.disposed || sessionGen !== this.sessionGen || this.pc !== pc) {
         return;
       }
       await pc.setLocalDescription(offer);
+      if (this.disposed || sessionGen !== this.sessionGen || this.pc !== pc) {
+        return;
+      }
       if (offer.sdp) {
         sendControlJson(this.ws, { type: 'signal_offer', sdp: offer.sdp });
       }
     } catch {
-      this.requestRelayFallback();
+      if (!this.disposed && sessionGen === this.sessionGen && this.pc === pc) {
+        this.requestRelayFallback();
+      }
     }
   }
 
   private async applyRemoteAnswer(sdp: string): Promise<void> {
     const pc = this.pc;
+    const sessionGen = this.sessionGen;
     if (!pc || this.disposed) {
       return;
     }
     try {
       await pc.setRemoteDescription({ type: 'answer', sdp });
+      if (this.disposed || sessionGen !== this.sessionGen || this.pc !== pc) {
+        return;
+      }
       this.remoteDescriptionSet = true;
       await this.flushPendingIceCandidates();
     } catch {
-      this.requestRelayFallback();
+      if (!this.disposed && sessionGen === this.sessionGen && this.pc === pc) {
+        this.requestRelayFallback();
+      }
     }
   }
 
@@ -733,7 +836,9 @@ export class HostTransport {
       return;
     }
     if (!this.remoteDescriptionSet) {
-      this.pendingRemoteIce.push(candidate);
+      if (this.pendingRemoteIce.length < 64) {
+        this.pendingRemoteIce.push(candidate);
+      }
       return;
     }
     try {
@@ -801,14 +906,23 @@ export class HostTransport {
   };
 
   private readonly handleDataChannelOpen = (): void => {
-    if (this.disposed || !this.paired) {
+    if (this.disposed || !this.paired || this.activeRoute === 'relay') {
       return;
     }
     this.clearDirectFallbackTimer();
     this.clearDisconnectGraceTimer();
+    this.wantsRelay = false;
+    this.relayRequested = false;
     this.lastDirectTrafficAt = performance.now();
     this.startDcWatchdog();
     sendControlJson(this.ws, { type: 'direct_ready' });
+    if (this.currentState.kind === 'queued' || this.currentState.kind === 'relay_full') {
+      if (this.hasFirstPose) {
+        this.emitState({ kind: 'active', turnWarningSec: this.turnWarningSec });
+      } else {
+        this.emitState({ kind: 'paired_waiting_pose' });
+      }
+    }
   };
 
   private readonly handleDataChannelClose = (): void => {
@@ -908,8 +1022,9 @@ export class HostTransport {
     ) {
       return;
     }
+    // Sem keepalive nem pose por 9 s, recupera mesmo se ICE mantiver estado connected.
     const silentMs = performance.now() - this.lastDirectTrafficAt;
-    if (silentMs >= DC_SILENCE_CHECK_MS && this.pc?.iceConnectionState !== 'connected') {
+    if (silentMs >= DC_SILENCE_CHECK_MS && this.lastWsPongAt >= 0) {
       this.callbacks.onFreeze();
       this.requestRelayFallback();
     }
@@ -919,12 +1034,13 @@ export class HostTransport {
     if (this.disposed || !this.paired || this.activeRoute === 'relay' || this.relayRequested) {
       return;
     }
+    this.wantsRelay = true;
     this.relayRequested = true;
     this.clearDirectFallbackTimer();
     this.clearDisconnectGraceTimer();
     if (!sendControlJson(this.ws, { type: 'relay_request' })) {
+      this.relayRequested = false;
       if (this.wsReconnectAttempt < MAX_TRANSIENT_RETRIES) {
-        this.relayRequested = false;
         this.scheduleWsReconnect();
       } else {
         this.endToPairing('Session Ended');
@@ -943,7 +1059,6 @@ export class HostTransport {
       return;
     }
     const inviteUrl = `${window.location.origin}/c#${this.roomId}.${this.inviteSecret}`;
-    this.lastInviteUrl = inviteUrl;
     this.clearLocalInviteTimer();
     this.localInviteTimerId = window.setTimeout(this.handleLocalInviteExpiry, remainingMs + 100);
     this.emitState({
@@ -961,6 +1076,7 @@ export class HostTransport {
   }
 
   private resetSessionTransport(): void {
+    this.sessionGen += 1;
     this.paired = false;
     this.activeRoute = 'none';
     this.activeRouteGen = 0;
@@ -968,6 +1084,7 @@ export class HostTransport {
     this.hasFirstPose = false;
     this.turnWarningSec = null;
     this.relayRequested = false;
+    this.wantsRelay = false;
     this.clearDirectFallbackTimer();
     this.clearDisconnectGraceTimer();
     this.clearDcCloseDelayTimer();

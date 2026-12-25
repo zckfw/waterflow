@@ -219,11 +219,12 @@ body,
   display: block;
 }
 
-.qr-box-expired .qr-svg {
-  opacity: 0.12;
+.qr-box-expired {
+  background: var(--bg-card);
+  border: 1px solid var(--stroke-card);
 }
 
-.qr-placeholder {
+.qr-expired-neutral {
   width: 100%;
   height: 100%;
   background: var(--bg-card);

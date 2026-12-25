@@ -13,6 +13,7 @@ use crate::infra::http::{
     rate_limited_response,
 };
 
+const MAX_RENEW_BODY_BYTES: usize = 1_024;
 const INTERNAL_ROOM_INIT_URL: &str = "https://waterflow.internal/internal/init";
 const INTERNAL_ROOM_RENEW_URL: &str = "https://waterflow.internal/internal/renew";
 const INTERNAL_ROOM_WS_URL: &str = "https://waterflow.internal/ws";
@@ -99,7 +100,12 @@ async fn renew_invite(mut req: Request, env: Env, url: &Url, room_id: &str) -> R
         return rate_limited_response(60);
     }
 
-    let body: RenewInviteRequest = match req.json().await {
+    let raw_body = match req.text().await {
+        Ok(text) if text.len() <= MAX_RENEW_BODY_BYTES => text,
+        Ok(_) => return error_json("payload_too_large", "body too large", 413),
+        Err(_) => return error_json("invalid_request", "invalid body", 400),
+    };
+    let body: RenewInviteRequest = match serde_json::from_str(&raw_body) {
         Ok(b) => b,
         Err(_) => return error_json("invalid_request", "invalid body", 400),
     };

@@ -8,7 +8,7 @@ use crate::domain::protocol::{
     QueueEnqueueResponse, QueueRoomRequest, RoomInternalNotice, RoomNoticeAck,
 };
 use crate::domain::queue::{
-    EnqueueOutcome, PositionUpdate, PromotedGrant, QueueConfig, RelayQueueState,
+    EnqueueOutcome, PromotedGrant, QueueConfig, RelayQueueState, TurnWarningClearedNotice,
 };
 use crate::infra::env::{now_ms, queue_config, room_stub};
 use crate::infra::http::{error_json, json_response, post_json_to_stub};
@@ -41,7 +41,9 @@ impl DurableObject for RelayQueueObject {
         let now = now_ms();
         let mut queue = self.load_queue().await?;
         let tick = queue.process_timers(now, &cfg);
-        self.save_queue(&queue).await?;
+        if tick.modified {
+            self.save_queue(&queue).await?;
+        }
 
         for warn in tick.warnings {
             let _ = self
@@ -55,24 +57,34 @@ impl DurableObject for RelayQueueObject {
                 .await;
         }
 
+        self.notify_warnings_cleared(&tick.warning_cleared).await;
+
         for ended in tick.ended {
             let _ = self
                 .notify_room(
                     &ended.room_id,
                     &RoomInternalNotice::RelayTurnEnded {
                         grant_id: ended.grant_id,
+                        reason: ended.reason.to_string(),
                     },
                 )
                 .await;
         }
 
-        let mut updates = tick.position_updates;
+        let mut promoted_any = !tick.promoted.is_empty();
         for promoted in tick.promoted {
-            self.deliver_promotion_chain(&mut queue, promoted, &mut updates, now, &cfg)
-                .await?;
+            if self.deliver_promotion_chain(promoted, &cfg).await? {
+                promoted_any = true;
+            }
         }
-        self.notify_positions(&updates).await;
-        self.sync_alarm(&queue, now, &cfg).await?;
+
+        // Releitura após notificações externas evita perder entradas concorrentes na fila.
+        let latest = self.load_queue().await?;
+        if promoted_any || !tick.position_updates.is_empty() {
+            let positions = latest.all_waiting_positions();
+            self.notify_positions(&positions).await;
+        }
+        self.sync_alarm(&latest, now_ms(), &cfg).await?;
 
         Response::ok("ok")
     }
@@ -87,9 +99,12 @@ impl RelayQueueObject {
         let cfg = queue_config(&self.env);
         let now = now_ms();
         let mut queue = self.load_queue().await?;
-        let outcome = queue.enqueue(body.room_id, now, &cfg);
-        self.save_queue(&queue).await?;
-        self.sync_alarm(&queue, now, &cfg).await?;
+        let (outcome, mutated) =
+            queue.enqueue_with_request(body.room_id, body.request_id, now, &cfg);
+        if mutated {
+            self.save_queue(&queue).await?;
+            self.sync_alarm(&queue, now, &cfg).await?;
+        }
 
         let resp = match outcome {
             EnqueueOutcome::Granted {
@@ -119,31 +134,44 @@ impl RelayQueueObject {
         let cfg = queue_config(&self.env);
         let now = now_ms();
         let mut queue = self.load_queue().await?;
-        let outcome = queue.release(&body.room_id, now, &cfg);
-        self.save_queue(&queue).await?;
-
-        let mut updates = outcome.position_updates;
-        if let Some(promoted) = outcome.promoted {
-            self.deliver_promotion_chain(&mut queue, promoted, &mut updates, now, &cfg)
-                .await?;
+        let outcome = queue.release_matching(
+            &body.room_id,
+            body.grant_id.as_deref(),
+            body.request_id.as_deref(),
+            now,
+            &cfg,
+        );
+        if !outcome.released {
+            return json_response(&serde_json::json!({ "released": false }), 200);
         }
-        self.notify_positions(&updates).await;
-        self.sync_alarm(&queue, now, &cfg).await?;
 
-        json_response(&serde_json::json!({ "released": outcome.released }), 200)
+        self.save_queue(&queue).await?;
+        self.notify_warnings_cleared(&outcome.warning_cleared).await;
+
+        let mut chain_mutated = false;
+        if let Some(promoted) = outcome.promoted {
+            chain_mutated = self.deliver_promotion_chain(promoted, &cfg).await?;
+        }
+
+        let latest = self.load_queue().await?;
+        if chain_mutated || !outcome.position_updates.is_empty() {
+            let positions = latest.all_waiting_positions();
+            self.notify_positions(&positions).await;
+        }
+        self.sync_alarm(&latest, now_ms(), &cfg).await?;
+
+        json_response(&serde_json::json!({ "released": true }), 200)
     }
 
-    // Se a sala promovida já desconectou, libera a vaga e avança para a próxima conectada.
+    // Releitura do storage após cada RPC externo garante preservação de entradas concorrentes.
     async fn deliver_promotion_chain(
         &self,
-        queue: &mut RelayQueueState,
         initial: PromotedGrant,
-        updates: &mut Vec<PositionUpdate>,
-        now: u64,
         cfg: &QueueConfig,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         let mut current = Some(initial);
         let mut guard = 0usize;
+        let mut mutated_in_chain = false;
 
         while let Some(promoted) = current.take() {
             guard += 1;
@@ -154,25 +182,47 @@ impl RelayQueueObject {
                 .notify_room(
                     &promoted.room_id,
                     &RoomInternalNotice::RelayGranted {
-                        grant_id: promoted.grant_id,
+                        grant_id: promoted.grant_id.clone(),
                         turn_expires_at_ms: promoted.turn_expires_at_ms,
                     },
                 )
                 .await;
 
             if !accepted {
-                let next_outcome = queue.release(&promoted.room_id, now, cfg);
-                self.save_queue(queue).await?;
-                if !next_outcome.position_updates.is_empty() {
-                    *updates = next_outcome.position_updates;
+                let mut fresh_queue = self.load_queue().await?;
+                let next_outcome = fresh_queue.release_matching(
+                    &promoted.room_id,
+                    Some(&promoted.grant_id),
+                    None,
+                    now_ms(),
+                    cfg,
+                );
+                if next_outcome.released {
+                    self.save_queue(&fresh_queue).await?;
+                    mutated_in_chain = true;
+                    self.notify_warnings_cleared(&next_outcome.warning_cleared)
+                        .await;
+                    current = next_outcome.promoted;
                 }
-                current = next_outcome.promoted;
             }
         }
-        Ok(())
+        Ok(mutated_in_chain)
     }
 
-    async fn notify_positions(&self, updates: &[PositionUpdate]) {
+    async fn notify_warnings_cleared(&self, cleared: &[TurnWarningClearedNotice]) {
+        for item in cleared {
+            let _ = self
+                .notify_room(
+                    &item.room_id,
+                    &RoomInternalNotice::RelayTurnWarningCleared {
+                        grant_id: item.grant_id.clone(),
+                    },
+                )
+                .await;
+        }
+    }
+
+    async fn notify_positions(&self, updates: &[crate::domain::queue::PositionUpdate]) {
         for update in updates {
             let _ = self
                 .notify_room(
@@ -200,10 +250,11 @@ impl RelayQueueObject {
 
     async fn load_queue(&self) -> Result<RelayQueueState> {
         let raw: Option<String> = self.state.storage().get(STORAGE_QUEUE_KEY).await?;
-        let state = raw
-            .and_then(|json| serde_json::from_str::<RelayQueueState>(&json).ok())
-            .unwrap_or_default();
-        Ok(state)
+        match raw {
+            None => Ok(RelayQueueState::default()),
+            Some(json) => serde_json::from_str::<RelayQueueState>(&json)
+                .map_err(|_| worker::Error::RustError("corrupt queue state".to_string())),
+        }
     }
 
     async fn save_queue(&self, queue: &RelayQueueState) -> Result<()> {

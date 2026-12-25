@@ -28,32 +28,27 @@ export type ControllerUiState =
   | { kind: 'queued'; position: number }
   | { kind: 'relay_full' }
   | { kind: 'active'; turnWarningSec: number | null; notice: string | null }
-  | { kind: 'turn_ended' }
+  | { kind: 'turn_ended'; reason: 'queue_turn' | 'session_limit' }
   | { kind: 'invite_expired' }
   | { kind: 'ended'; title: string }
   | { kind: 'unavailable' };
 
-let cachedInvite: ParsedInvite | null | undefined;
-
-// Lê e limpa o fragmento da URL uma única vez, mantendo o convite apenas em memória.
+// Consome e limpa o fragmento atual da URL sem reter convites em cache de módulo.
 export function consumeInviteFromHashOnce(): ParsedInvite | null {
-  if (cachedInvite !== undefined) {
-    return cachedInvite;
-  }
-
   const rawHash = window.location.hash;
-  if (rawHash) {
-    window.history.replaceState(null, '', '/c');
+  if (!rawHash) {
+    return null;
   }
-
-  cachedInvite = parseInviteFragment(rawHash);
-  return cachedInvite;
+  window.history.replaceState(null, '', '/c');
+  return parseInviteFragment(rawHash);
 }
 
 export class ControllerTransport {
   private onState: (state: ControllerUiState) => void;
   private currentState: ControllerUiState = { kind: 'connecting' };
   private disposed = false;
+  private attemptId = 0;
+  private sessionGen = 0;
 
   private roomId: string | null = null;
   private inviteSecret: string | null = null;
@@ -82,6 +77,7 @@ export class ControllerTransport {
   private activeRouteGen = 0;
   private turnWarningSec: number | null = null;
   private relayRequested = false;
+  private wantsRelay = false;
 
   private motionEnabled = false;
   private sensorReady = false;
@@ -139,8 +135,9 @@ export class ControllerTransport {
 
   // Deve ser chamado direto no toque em "Allow" para o iOS aceitar requestPermission no gesto.
   async allowPairingFromGesture(): Promise<void> {
+    const attempt = this.attemptId;
     const perm = await this.sensor.requestPermissionFromGesture();
-    if (this.disposed) {
+    if (this.disposed || attempt !== this.attemptId || (!this.pairCode && !this.paired)) {
       return;
     }
 
@@ -189,8 +186,9 @@ export class ControllerTransport {
 
   // Fallback para reativar sensores caso a sessão já esteja pareada sem amostras válidas.
   async activateMotionFromGesture(): Promise<void> {
+    const attempt = this.attemptId;
     const perm = await this.sensor.requestPermissionFromGesture();
-    if (this.disposed) {
+    if (this.disposed || attempt !== this.attemptId || !this.paired) {
       return;
     }
 
@@ -216,6 +214,7 @@ export class ControllerTransport {
       return;
     }
     this.sensorNotice = null;
+    this.latestPose = null;
     this.sensor.recalibrate();
     this.syncUiState();
   }
@@ -232,8 +231,12 @@ export class ControllerTransport {
     if (this.disposed || !this.paired) {
       return;
     }
+    this.wantsRelay = true;
     this.relayRequested = true;
-    sendControlJson(this.ws, { type: 'relay_request' });
+    if (!sendControlJson(this.ws, { type: 'relay_request' })) {
+      this.relayRequested = false;
+      this.scheduleWsReconnect();
+    }
   }
 
   disconnect(): void {
@@ -327,7 +330,6 @@ export class ControllerTransport {
     if (this.disposed) {
       return;
     }
-    this.wsReconnectAttempt = 0;
 
     if (this.paired && this.controllerSecret) {
       sendControlJson(this.ws, {
@@ -390,13 +392,23 @@ export class ControllerTransport {
 
     // Preserva a rota WebRTC direta se apenas a sinalização cair.
     if (this.controllerSecret && this.wsReconnectAttempt < MAX_TRANSIENT_RETRIES) {
-      this.wsReconnectAttempt += 1;
-      const delay = backoffDelayMs(this.wsReconnectAttempt);
-      this.wsReconnectTimerId = window.setTimeout(this.handleWsReconnectTimer, delay);
+      this.scheduleWsReconnect();
     } else if (!directHealthy) {
       this.stopAllAndEnd('Session Ended', false);
     }
   };
+
+  private scheduleWsReconnect(): void {
+    if (this.disposed || this.wsReconnectTimerId !== null) {
+      return;
+    }
+    if (!this.controllerSecret || this.wsReconnectAttempt >= MAX_TRANSIENT_RETRIES) {
+      return;
+    }
+    this.wsReconnectAttempt += 1;
+    const delay = backoffDelayMs(this.wsReconnectAttempt);
+    this.wsReconnectTimerId = window.setTimeout(this.handleWsReconnectTimer, delay);
+  }
 
   private readonly handleWsReconnectTimer = (): void => {
     this.wsReconnectTimerId = null;
@@ -419,6 +431,7 @@ export class ControllerTransport {
   private handleServerMessage(msg: ServerMessage): void {
     switch (msg.type) {
       case 'pair_pending': {
+        this.wsReconnectAttempt = 0;
         this.pairCode = msg.code;
         this.controllerSecret = msg.controller_secret;
         this.pairingAllowed = false;
@@ -435,17 +448,24 @@ export class ControllerTransport {
       }
 
       case 'pair_confirmed': {
+        this.sessionGen += 1;
         this.paired = true;
+        // Libera o código de verificação da memória assim que o par é confirmado.
+        this.pairCode = null;
         this.channelReady = false;
         this.queuedPosition = null;
         this.activeRoute = msg.route;
         this.activeRouteGen = msg.route_gen;
         this.relayRequested = false;
-        this.prepareWebRtcPeer();
-        this.directFallbackTimerId = window.setTimeout(
-          this.handleDirectFallbackTimeout,
-          DIRECT_FALLBACK_TIMEOUT_MS,
-        );
+        this.wantsRelay = false;
+        if (this.prepareWebRtcPeer()) {
+          this.directFallbackTimerId = window.setTimeout(
+            this.handleDirectFallbackTimeout,
+            DIRECT_FALLBACK_TIMEOUT_MS,
+          );
+        } else {
+          this.requestRelayFallback();
+        }
         this.syncUiState();
         break;
       }
@@ -476,19 +496,28 @@ export class ControllerTransport {
       }
 
       case 'route_change': {
+        this.wsReconnectAttempt = 0;
         this.queuedPosition = null;
+        this.relayRequested = false;
         this.activeRoute = msg.route;
         this.activeRouteGen = msg.route_gen;
         this.turnWarningSec = null;
         sendControlJson(this.ws, { type: 'route_ack', route_gen: msg.route_gen });
 
         if (msg.route === 'relay') {
+          this.wantsRelay = false;
           this.clearDirectFallbackTimer();
           this.clearDisconnectGraceTimer();
           this.closeWebRtc();
           this.channelReady = this.ws !== null && this.ws.readyState === WebSocket.OPEN;
         } else if (msg.route === 'direct') {
           this.channelReady = this.dc !== null && this.dc.readyState === 'open';
+          if (this.channelReady) {
+            this.wantsRelay = false;
+          } else if (this.wantsRelay) {
+            this.relayRequested = true;
+            sendControlJson(this.ws, { type: 'relay_request' });
+          }
         } else {
           this.channelReady = false;
         }
@@ -512,6 +541,7 @@ export class ControllerTransport {
       case 'relay_full': {
         this.channelReady = false;
         this.relayRequested = false;
+        this.wantsRelay = false;
         this.queuedPosition = null;
         this.transmitter.configure('none', 0, null, null);
         this.emitState({ kind: 'relay_full' });
@@ -519,7 +549,8 @@ export class ControllerTransport {
       }
 
       case 'relay_turn_warning': {
-        this.turnWarningSec = Math.max(1, Math.ceil(msg.remaining_ms / 1000));
+        this.turnWarningSec =
+          msg.remaining_ms === 0 ? null : Math.max(1, Math.ceil(msg.remaining_ms / 1000));
         this.syncUiState();
         break;
       }
@@ -528,8 +559,13 @@ export class ControllerTransport {
         this.channelReady = false;
         this.activeRoute = 'none';
         this.relayRequested = false;
+        this.wantsRelay = false;
+        this.turnWarningSec = null;
         this.transmitter.configure('none', 0, null, null);
-        this.emitState({ kind: 'turn_ended' });
+        this.emitState({
+          kind: 'turn_ended',
+          reason: msg.reason === 'session_limit' ? 'session_limit' : 'queue_turn',
+        });
         break;
       }
 
@@ -544,6 +580,7 @@ export class ControllerTransport {
           this.emitState({ kind: 'invite_expired' });
         } else if (msg.code === 'relay_unavailable') {
           this.relayRequested = false;
+          this.wantsRelay = false;
           this.emitState({ kind: 'relay_full' });
         } else if (!this.paired) {
           this.resetInternalState(false);
@@ -564,24 +601,35 @@ export class ControllerTransport {
     }
   }
 
-  private prepareWebRtcPeer(): void {
+  private prepareWebRtcPeer(): boolean {
     this.closeWebRtc();
     this.pendingRemoteIce = [];
     this.remoteDescriptionSet = false;
 
-    const pc = new RTCPeerConnection(RTC_CONFIG);
-    pc.addEventListener('icecandidate', this.handleLocalIceCandidate);
-    pc.addEventListener('iceconnectionstatechange', this.handleIceConnectionStateChange);
-    pc.addEventListener('datachannel', this.handleDataChannelEvent);
-    this.pc = pc;
+    try {
+      if (typeof RTCPeerConnection === 'undefined') {
+        return false;
+      }
+      const pc = new RTCPeerConnection(RTC_CONFIG);
+      pc.addEventListener('icecandidate', this.handleLocalIceCandidate);
+      pc.addEventListener('iceconnectionstatechange', this.handleIceConnectionStateChange);
+      pc.addEventListener('datachannel', this.handleDataChannelEvent);
+      this.pc = pc;
+      return true;
+    } catch {
+      this.closeWebRtc();
+      return false;
+    }
   }
 
   private async handleRemoteOffer(sdp: string): Promise<void> {
     if (!this.paired || this.disposed) {
       return;
     }
-    if (!this.pc) {
-      this.prepareWebRtcPeer();
+    const sessionGen = this.sessionGen;
+    if (!this.pc && !this.prepareWebRtcPeer()) {
+      this.requestRelayFallback();
+      return;
     }
     const pc = this.pc;
     if (!pc) {
@@ -589,18 +637,26 @@ export class ControllerTransport {
     }
     try {
       await pc.setRemoteDescription({ type: 'offer', sdp });
+      if (this.disposed || sessionGen !== this.sessionGen || this.pc !== pc) {
+        return;
+      }
       this.remoteDescriptionSet = true;
       await this.flushPendingIceCandidates();
       const answer = await pc.createAnswer();
-      if (this.disposed || this.pc !== pc) {
+      if (this.disposed || sessionGen !== this.sessionGen || this.pc !== pc) {
         return;
       }
       await pc.setLocalDescription(answer);
+      if (this.disposed || sessionGen !== this.sessionGen || this.pc !== pc) {
+        return;
+      }
       if (answer.sdp) {
         sendControlJson(this.ws, { type: 'signal_answer', sdp: answer.sdp });
       }
     } catch {
-      this.requestRelayFallback();
+      if (!this.disposed && sessionGen === this.sessionGen && this.pc === pc) {
+        this.requestRelayFallback();
+      }
     }
   }
 
@@ -610,7 +666,9 @@ export class ControllerTransport {
       return;
     }
     if (!this.remoteDescriptionSet) {
-      this.pendingRemoteIce.push(candidate);
+      if (this.pendingRemoteIce.length < 64) {
+        this.pendingRemoteIce.push(candidate);
+      }
       return;
     }
     try {
@@ -687,11 +745,14 @@ export class ControllerTransport {
   };
 
   private readonly handleDataChannelOpen = (): void => {
-    if (this.disposed || !this.paired) {
+    if (this.disposed || !this.paired || this.activeRoute === 'relay') {
       return;
     }
     this.clearDirectFallbackTimer();
     this.clearDisconnectGraceTimer();
+    this.queuedPosition = null;
+    this.relayRequested = false;
+    this.wantsRelay = false;
     this.channelReady = true;
     this.startDcKeepalive();
     this.transmitter.configure(this.activeRoute, this.activeRouteGen, this.dc, this.ws);
@@ -757,17 +818,14 @@ export class ControllerTransport {
     if (this.disposed || !this.paired || this.activeRoute === 'relay' || this.relayRequested) {
       return;
     }
+    this.wantsRelay = true;
     this.relayRequested = true;
     this.clearDirectFallbackTimer();
     this.clearDisconnectGraceTimer();
     if (!sendControlJson(this.ws, { type: 'relay_request' })) {
+      this.relayRequested = false;
       if (this.controllerSecret && this.wsReconnectAttempt < MAX_TRANSIENT_RETRIES) {
-        this.relayRequested = false;
-        this.wsReconnectAttempt += 1;
-        this.wsReconnectTimerId = window.setTimeout(
-          this.handleWsReconnectTimer,
-          backoffDelayMs(this.wsReconnectAttempt),
-        );
+        this.scheduleWsReconnect();
       } else {
         this.stopAllAndEnd('Session Ended', false);
       }
@@ -800,6 +858,8 @@ export class ControllerTransport {
       this.sensor.stop();
       this.sensorNotice = 'No orientation data received. Enable motion again over HTTPS.';
     } else if (status.kind === 'recalibrated_rotation') {
+      // Invalida a pose anterior da base antiga antes da nova calibração.
+      this.latestPose = null;
       this.sensorNotice = 'Orientation re-anchored after screen rotation.';
     }
     this.syncUiState();
@@ -854,6 +914,8 @@ export class ControllerTransport {
   }
 
   private resetInternalState(flushWs: boolean): void {
+    this.attemptId += 1;
+    this.sessionGen += 1;
     this.paired = false;
     this.pairingAllowed = false;
     this.codeDismissed = false;
@@ -863,6 +925,7 @@ export class ControllerTransport {
     this.activeRouteGen = 0;
     this.turnWarningSec = null;
     this.relayRequested = false;
+    this.wantsRelay = false;
     this.motionEnabled = false;
     this.sensorReady = false;
     this.sensorNotice = null;

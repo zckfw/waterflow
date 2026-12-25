@@ -24,6 +24,7 @@ export class OrientationSensor {
   private screenAngle = readScreenAngle();
   private neutralInv: Quaternion | null = null;
   private lastWorld: Quaternion | null = null;
+  private lastAlpha: number | null = null;
   private receivedValidSample = false;
   private watchdogId: number | null = null;
   private onPose: ((q: Quaternion) => void) | null = null;
@@ -59,6 +60,7 @@ export class OrientationSensor {
     this.screenAngle = readScreenAngle();
     this.neutralInv = null;
     this.lastWorld = null;
+    this.lastAlpha = null;
     this.receivedValidSample = false;
     this.listening = true;
 
@@ -99,6 +101,7 @@ export class OrientationSensor {
     this.onStatus = null;
     this.neutralInv = null;
     this.lastWorld = null;
+    this.lastAlpha = null;
     this.receivedValidSample = false;
   }
 
@@ -115,7 +118,9 @@ export class OrientationSensor {
       return;
     }
     this.screenAngle = nextAngle;
+    // Limpa neutro e última pose na base antiga para exigir amostra nova na orientação atual.
     this.neutralInv = null;
+    this.lastWorld = null;
     this.onStatus?.({ kind: 'recalibrated_rotation' });
   };
 
@@ -133,8 +138,17 @@ export class OrientationSensor {
       return;
     }
 
-    // Tolera alpha ausente quando a bússola do aparelho está desativada no iOS.
-    const safeAlpha = typeof alpha === 'number' && Number.isFinite(alpha) ? alpha : 0;
+    // Preserva o último rumo conhecido quando alpha falha pontualmente, evitando salto brusco.
+    let safeAlpha: number;
+    if (typeof alpha === 'number' && Number.isFinite(alpha)) {
+      this.lastAlpha = alpha;
+      safeAlpha = alpha;
+    } else if (this.lastAlpha !== null) {
+      safeAlpha = this.lastAlpha;
+    } else {
+      safeAlpha = 0;
+    }
+
     const world = toCorrectedWorldQuaternion(safeAlpha, beta, gamma, this.screenAngle);
     this.lastWorld = world;
 

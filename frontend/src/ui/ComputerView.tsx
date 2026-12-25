@@ -100,13 +100,21 @@ export function ComputerView() {
       host.dispose();
     };
 
+    const handlePageShow = (event: PageTransitionEvent): void => {
+      if (event.persisted) {
+        void host.start();
+      }
+    };
+
     window.addEventListener('pagehide', handlePageHide);
+    window.addEventListener('pageshow', handlePageShow);
     if (isNew) {
       void host.start();
     }
 
     return () => {
       window.removeEventListener('pagehide', handlePageHide);
+      window.removeEventListener('pageshow', handlePageShow);
       releaseHost(host);
     };
   }, []);
@@ -181,7 +189,7 @@ export function ComputerView() {
 
       {uiState.kind === 'invite_expired' ? (
         <QrCodeCard
-          value={uiState.lastInviteUrl}
+          value={null}
           expiresAtMs={0}
           durationMs={120_000}
           expired={true}
@@ -192,7 +200,7 @@ export function ComputerView() {
       {uiState.kind === 'confirming_pair' ? (
         <section className="apple-card apple-card-desktop" aria-live="polite">
           <div className="card-header">
-            <h1 className="card-title">Two-Factor Pairing</h1>
+            <h1 className="card-title">Confirm Pairing</h1>
             <p className="card-body">Enter the verification code shown on your iPhone.</p>
           </div>
 
@@ -277,7 +285,11 @@ export function ComputerView() {
         <section className="apple-card apple-card-desktop" aria-live="polite">
           <div className="card-header">
             <h1 className="card-title">Relay Turn Ended</h1>
-            <p className="card-body">Another session is waiting in the relay queue.</p>
+            <p className="card-body">
+              {uiState.reason === 'session_limit'
+                ? 'The maximum relay session duration was reached.'
+                : 'Another session is waiting in the relay queue.'}
+            </p>
           </div>
 
           <div className="card-actions">

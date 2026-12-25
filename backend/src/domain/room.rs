@@ -58,6 +58,10 @@ pub struct RoomState {
     pub active_controller_conn: Option<String>,
     #[serde(default)]
     pub peer_offline_since_ms: Option<u64>,
+    #[serde(default)]
+    pub session_seq: u64,
+    #[serde(default)]
+    pub pending_relay_req_id: Option<String>,
     pub route: RouteMode,
     pub route_gen: u16,
     pub relay_grant_id: Option<String>,
@@ -94,6 +98,17 @@ pub struct RelayTarget {
     pub host_conn_id: String,
     pub route_gen: u16,
     pub seq: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DirectActivateOutcome {
+    Activated {
+        route_gen: u16,
+        had_relay: bool,
+        route_changed: bool,
+        cancelled_request_id: Option<String>,
+    },
+    IgnoredRelayCommitted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +160,8 @@ impl RoomState {
             active_host_conn: None,
             active_controller_conn: None,
             peer_offline_since_ms: None,
+            session_seq: 0,
+            pending_relay_req_id: None,
             route: RouteMode::None,
             route_gen: 0,
             relay_grant_id: None,
@@ -166,7 +183,9 @@ impl RoomState {
 
         // Invalida o convite anterior e limpa qualquer controle ou reserva pendente.
         let old_controller = self.active_controller_conn.take();
-        let had_relay = self.relay_grant_id.take().is_some() || self.relay_queued;
+        let old_grant_id = self.relay_grant_id.take();
+        let old_req_id = self.pending_relay_req_id.take();
+        let had_relay = old_grant_id.is_some() || self.relay_queued || old_req_id.is_some();
         self.relay_queued = false;
         self.invite_secret = new_invite_secret;
         self.invite_expires_at_ms = now_ms.saturating_add(invite_ttl_ms);
@@ -178,6 +197,7 @@ impl RoomState {
         self.pair_resend_count = 0;
         self.controller_secret = None;
         self.peer_offline_since_ms = None;
+        self.session_seq = self.session_seq.wrapping_add(1);
         self.route = RouteMode::None;
         self.last_activity_ms = now_ms;
 
@@ -302,6 +322,8 @@ impl RoomState {
             self.pair_code = None;
             self.pair_verify_attempts = 0;
             self.phase = RoomPhase::Paired;
+            self.session_seq = self.session_seq.wrapping_add(1);
+            self.pending_relay_req_id = None;
             self.route = RouteMode::Direct;
             self.route_gen = self.route_gen.wrapping_add(1).max(1);
             return Ok(PairVerifyResult::Confirmed {
@@ -433,6 +455,7 @@ impl RoomState {
             return Err(RoomError::NotPaired);
         }
         self.relay_grant_id = Some(grant_id);
+        self.pending_relay_req_id = None;
         self.relay_queued = false;
         self.route = RouteMode::Relay;
         self.route_gen = self.route_gen.wrapping_add(1).max(1);
@@ -440,18 +463,33 @@ impl RoomState {
         Ok(self.route_gen)
     }
 
-    pub fn activate_direct(&mut self, now_ms: u64) -> Result<(u16, bool), RoomError> {
+    pub fn activate_direct(&mut self, now_ms: u64) -> Result<DirectActivateOutcome, RoomError> {
         if self.phase != RoomPhase::Paired {
             return Err(RoomError::NotPaired);
         }
-        let had_relay = self.relay_grant_id.take().is_some() || self.relay_queued;
+        // Concessão de relay é definitiva para a tentativa atual; ignora prontidão tardia.
+        if self.route == RouteMode::Relay && self.relay_grant_id.is_some() {
+            return Ok(DirectActivateOutcome::IgnoredRelayCommitted);
+        }
+        let cancelled_request_id = self.pending_relay_req_id.take();
+        let had_relay = self.relay_grant_id.take().is_some()
+            || self.relay_queued
+            || cancelled_request_id.is_some();
         self.relay_queued = false;
-        if self.route != RouteMode::Direct {
+        let route_changed = self.route != RouteMode::Direct;
+        if route_changed {
             self.route = RouteMode::Direct;
             self.route_gen = self.route_gen.wrapping_add(1).max(1);
         }
-        self.last_activity_ms = now_ms;
-        Ok((self.route_gen, had_relay))
+        if route_changed || had_relay {
+            self.last_activity_ms = now_ms;
+        }
+        Ok(DirectActivateOutcome::Activated {
+            route_gen: self.route_gen,
+            had_relay,
+            route_changed,
+            cancelled_request_id,
+        })
     }
 
     pub fn authorize_relay_pose(
@@ -507,7 +545,10 @@ impl RoomState {
         self.pair_resend_count = 0;
         self.controller_secret = None;
         self.peer_offline_since_ms = None;
-        let had_relay = self.relay_grant_id.take().is_some() || self.relay_queued;
+        self.session_seq = self.session_seq.wrapping_add(1);
+        let had_relay = self.relay_grant_id.take().is_some()
+            || self.relay_queued
+            || self.pending_relay_req_id.take().is_some();
         self.relay_queued = false;
         let controller = self.active_controller_conn.take();
         let host = self.active_host_conn.clone();
@@ -547,9 +588,9 @@ impl RoomState {
                         pair_rejected: false,
                     }
                 } else {
-                    // Queda abrupta de sinalização agenda verificação curta antes de encerrar.
+                    // Queda abrupta preserva o instante inicial da tolerância de 8 s do par.
                     if self.phase == RoomPhase::Paired {
-                        self.peer_offline_since_ms = Some(now_ms);
+                        self.peer_offline_since_ms.get_or_insert(now_ms);
                     }
                     self.last_activity_ms = now_ms;
                     DisconnectOutcome::PreserveDirectSession
@@ -589,9 +630,9 @@ impl RoomState {
                     };
                 }
 
-                // Se a aba do iPhone fechou sem código 1000, o alarme encerra em 8 s.
+                // Se a aba do iPhone fechou sem código 1000, preserva o primeiro instante de queda.
                 if self.phase == RoomPhase::Paired {
-                    self.peer_offline_since_ms = Some(now_ms);
+                    self.peer_offline_since_ms.get_or_insert(now_ms);
                 }
                 self.last_activity_ms = now_ms;
                 DisconnectOutcome::PreserveDirectSession
@@ -668,7 +709,11 @@ impl RoomState {
         }
     }
 
-    pub fn next_alarm_ms(&self, pending_auth_deadlines: &[u64]) -> Option<u64> {
+    pub fn next_alarm_ms(
+        &self,
+        pending_auth_deadlines: &[u64],
+        open_socket_count: usize,
+    ) -> Option<u64> {
         let mut earliest: Option<u64> = None;
         let mut push = |ts: u64| {
             earliest = Some(match earliest {
@@ -698,7 +743,10 @@ impl RoomState {
                 if let Some(since) = self.peer_offline_since_ms {
                     push(since.saturating_add(PEER_RECONNECT_TTL_MS));
                 }
-                push(self.last_activity_ms.saturating_add(IDLE_ROOM_TTL_MS));
+                // Prazo de ociosidade só existe sem sockets conectados, evitando loop de alarmes.
+                if open_socket_count == 0 {
+                    push(self.last_activity_ms.saturating_add(IDLE_ROOM_TTL_MS));
+                }
             }
             RoomPhase::Ended => {
                 push(self.last_activity_ms.saturating_add(ENDED_ROOM_TTL_MS));

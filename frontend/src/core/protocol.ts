@@ -74,7 +74,7 @@ export type ServerMessage =
   | { type: 'relay_queued'; position: number }
   | { type: 'relay_full' }
   | { type: 'relay_turn_warning'; remaining_ms: number }
-  | { type: 'relay_turn_ended' }
+  | { type: 'relay_turn_ended'; reason?: string }
   | { type: 'session_ended'; reason: string }
   | { type: 'error'; code: string; message: string };
 
@@ -188,6 +188,9 @@ export function parseInviteUrl(raw: string, expectedOrigin: string): ParsedInvit
     if (parsed.origin !== expectedOrigin) {
       return null;
     }
+    if (parsed.username || parsed.password || parsed.search) {
+      return null;
+    }
     if (parsed.pathname !== '/c' && parsed.pathname !== '/c/' && parsed.pathname !== '/control') {
       return null;
     }
@@ -200,7 +203,12 @@ export function parseInviteUrl(raw: string, expectedOrigin: string): ParsedInvit
 export function parseServerMessage(raw: string): ServerMessage | null {
   try {
     const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null || !('type' in parsed)) {
+    if (
+      typeof parsed !== 'object' ||
+      parsed === null ||
+      !('type' in parsed) ||
+      typeof (parsed as { type?: unknown }).type !== 'string'
+    ) {
       return null;
     }
     return parsed as ServerMessage;

@@ -69,20 +69,20 @@ export function QrCodeCard({ value, expiresAtMs, durationMs, expired, onReload }
       <p className="qr-caption">Scan the QR code with your iPhone for motion control.</p>
 
       <div className={expired ? 'qr-box qr-box-expired' : 'qr-box'}>
-        {qr ? (
+        {!expired && qr ? (
           <svg
             className="qr-svg"
             viewBox={`0 0 ${qr.size} ${qr.size}`}
             shapeRendering="crispEdges"
             role="img"
-            aria-label={expired ? 'Expired QR code' : 'QR code to pair your iPhone'}
+            aria-label="QR code to pair your iPhone"
             focusable="false"
           >
             <rect width={qr.size} height={qr.size} fill="#ffffff" />
             <path d={qr.pathData} fill="#000000" />
           </svg>
         ) : (
-          <div className="qr-placeholder" aria-hidden="true" />
+          <div className="qr-expired-neutral" aria-hidden="true" />
         )}
 
         {expired ? (

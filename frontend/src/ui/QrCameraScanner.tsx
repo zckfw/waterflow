@@ -10,12 +10,26 @@ interface QrCameraScannerProps {
 type ScannerStatus =
   | { kind: 'starting' }
   | { kind: 'scanning'; hint: string | null }
+  | { kind: 'paused'; message: string }
   | { kind: 'denied'; message: string };
 
 const SCAN_INTERVAL_MS = 140;
 const MAX_FRAME_DIM = 480;
 
-// Leitor embutido mascarado (estilo iOS) com janela quadrada central e liberação imediata da câmera.
+function stopStreamTracks(stream: MediaStream | null): void {
+  if (!stream) {
+    return;
+  }
+  for (const track of stream.getTracks()) {
+    try {
+      track.stop();
+    } catch {
+      // Ignora erro ao encerrar faixa já interrompida.
+    }
+  }
+}
+
+// Leitor embutido mascarado (estilo iOS) com janela quadrada central e liberação garantida da câmera.
 export function QrCameraScanner({ onScan, onCancel }: QrCameraScannerProps) {
   const [status, setStatus] = useState<ScannerStatus>({ kind: 'starting' });
 
@@ -33,13 +47,10 @@ export function QrCameraScanner({ onScan, onCancel }: QrCameraScannerProps) {
       window.clearInterval(scanTimerRef.current);
       scanTimerRef.current = null;
     }
-    if (streamRef.current) {
-      for (const track of streamRef.current.getTracks()) {
-        track.stop();
-      }
-      streamRef.current = null;
-    }
-    if (videoRef.current) {
+    const activeStream = streamRef.current;
+    streamRef.current = null;
+    stopStreamTracks(activeStream);
+    if (videoRef.current && videoRef.current.srcObject === activeStream) {
       videoRef.current.srcObject = null;
     }
   }, []);
@@ -57,87 +68,130 @@ export function QrCameraScanner({ onScan, onCancel }: QrCameraScannerProps) {
       return;
     }
 
+    let jsQR: typeof import('jsqr').default;
     try {
-      const [{ default: jsQR }, stream] = await Promise.all([
-        import('jsqr'),
-        navigator.mediaDevices.getUserMedia({
-          video: { facingMode: { ideal: 'environment' } },
-          audio: false,
-        }),
-      ]);
+      const mod = await import('jsqr');
+      jsQR = mod.default;
+    } catch {
+      if (sessionSeqRef.current === seq) {
+        setStatus({
+          kind: 'denied',
+          message: 'QR decoder could not load. Use the iPhone Camera app.',
+        });
+      }
+      return;
+    }
+
+    if (sessionSeqRef.current !== seq) {
+      return;
+    }
+
+    let localStream: MediaStream | null = null;
+    const cleanupLocal = (): void => {
+      stopStreamTracks(localStream);
+      if (streamRef.current === localStream) {
+        streamRef.current = null;
+      }
+      if (videoRef.current && videoRef.current.srcObject === localStream) {
+        videoRef.current.srcObject = null;
+      }
+      localStream = null;
+    };
+
+    try {
+      localStream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
 
       if (sessionSeqRef.current !== seq) {
-        for (const track of stream.getTracks()) {
-          track.stop();
-        }
+        cleanupLocal();
         return;
       }
 
-      streamRef.current = stream;
       const video = videoRef.current;
       if (!video) {
-        stopCamera();
+        cleanupLocal();
         return;
       }
 
-      video.srcObject = stream;
+      streamRef.current = localStream;
+      video.srcObject = localStream;
       await video.play();
+
       if (sessionSeqRef.current !== seq) {
-        stopCamera();
+        cleanupLocal();
         return;
       }
-
-      setStatus({ kind: 'scanning', hint: null });
 
       const canvas = canvasRef.current ?? document.createElement('canvas');
       canvasRef.current = canvas;
       const ctx = canvas.getContext('2d', { willReadFrequently: true });
       if (!ctx) {
+        cleanupLocal();
+        setStatus({
+          kind: 'denied',
+          message: 'Camera preview is unavailable here. Use the iPhone Camera app.',
+        });
         return;
       }
 
+      setStatus({ kind: 'scanning', hint: null });
       const expectedOrigin = window.location.origin;
+      let lastVideoTime = -1;
 
       scanTimerRef.current = window.setInterval(() => {
-        if (sessionSeqRef.current !== seq || video.readyState < HTMLMediaElement.HAVE_ENOUGH_DATA) {
+        if (
+          sessionSeqRef.current !== seq ||
+          video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA
+        ) {
           return;
         }
         const vw = video.videoWidth;
         const vh = video.videoHeight;
-        if (vw <= 0 || vh <= 0) {
+        if (vw <= 0 || vh <= 0 || video.currentTime === lastVideoTime) {
           return;
         }
+        lastVideoTime = video.currentTime;
 
-        // Recorta a área quadrada central que corresponde à moldura visível na tela.
-        const cropSize = Math.min(vw, vh);
-        const sx = Math.floor((vw - cropSize) / 2);
-        const sy = Math.floor((vh - cropSize) / 2);
-        const targetDim = Math.min(MAX_FRAME_DIM, cropSize);
+        try {
+          const cropSize = Math.min(vw, vh);
+          const sx = Math.floor((vw - cropSize) / 2);
+          const sy = Math.floor((vh - cropSize) / 2);
+          const targetDim = Math.min(MAX_FRAME_DIM, cropSize);
 
-        if (canvas.width !== targetDim || canvas.height !== targetDim) {
-          canvas.width = targetDim;
-          canvas.height = targetDim;
-        }
+          if (canvas.width !== targetDim || canvas.height !== targetDim) {
+            canvas.width = targetDim;
+            canvas.height = targetDim;
+          }
 
-        ctx.drawImage(video, sx, sy, cropSize, cropSize, 0, 0, targetDim, targetDim);
-        const frame = ctx.getImageData(0, 0, targetDim, targetDim);
-        const decoded = jsQR(frame.data, targetDim, targetDim, {
-          inversionAttempts: 'dontInvert',
-        });
+          ctx.drawImage(video, sx, sy, cropSize, cropSize, 0, 0, targetDim, targetDim);
+          const frame = ctx.getImageData(0, 0, targetDim, targetDim);
+          const decoded = jsQR(frame.data, targetDim, targetDim, {
+            inversionAttempts: 'dontInvert',
+          });
 
-        if (!decoded?.data) {
-          return;
-        }
+          if (!decoded?.data) {
+            return;
+          }
 
-        const parsed = parseInviteUrl(decoded.data, expectedOrigin);
-        if (parsed) {
+          const parsed = parseInviteUrl(decoded.data, expectedOrigin);
+          if (parsed) {
+            stopCamera();
+            onScanRef.current(parsed);
+          } else {
+            setStatus({ kind: 'scanning', hint: 'Point at the waterflow QR code.' });
+          }
+        } catch {
           stopCamera();
-          onScanRef.current(parsed);
-        } else {
-          setStatus({ kind: 'scanning', hint: 'Point at the waterflow QR code.' });
+          setStatus({
+            kind: 'denied',
+            message: 'Camera frame could not be read. Try again or use the iPhone Camera app.',
+          });
         }
       }, SCAN_INTERVAL_MS);
     } catch {
+      cleanupLocal();
       if (sessionSeqRef.current === seq) {
         setStatus({
           kind: 'denied',
@@ -148,19 +202,23 @@ export function QrCameraScanner({ onScan, onCancel }: QrCameraScannerProps) {
   }, [stopCamera]);
 
   useEffect(() => {
-    const handleVisibilityOrHide = (): void => {
+    const handleVisibilityChange = (): void => {
       if (document.hidden) {
         stopCamera();
+        setStatus({
+          kind: 'paused',
+          message: 'Camera paused while tab was hidden.',
+        });
       }
     };
 
     window.addEventListener('pagehide', stopCamera);
-    document.addEventListener('visibilitychange', handleVisibilityOrHide);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
     void startCamera();
 
     return () => {
       window.removeEventListener('pagehide', stopCamera);
-      document.removeEventListener('visibilitychange', handleVisibilityOrHide);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
       stopCamera();
     };
   }, [startCamera, stopCamera]);
@@ -173,6 +231,8 @@ export function QrCameraScanner({ onScan, onCancel }: QrCameraScannerProps) {
   const handleRetry = useCallback(() => {
     void startCamera();
   }, [startCamera]);
+
+  const showFallback = status.kind === 'denied' || status.kind === 'paused';
 
   return (
     <div className="scanner-overlay" role="dialog" aria-modal="true" aria-label="Scan QR Code">
@@ -187,7 +247,7 @@ export function QrCameraScanner({ onScan, onCancel }: QrCameraScannerProps) {
             tabIndex={-1}
           />
 
-          {status.kind === 'denied' ? (
+          {showFallback ? (
             <div className="scanner-fallback">
               <p className="scanner-fallback-copy">{status.message}</p>
             </div>
@@ -218,13 +278,13 @@ export function QrCameraScanner({ onScan, onCancel }: QrCameraScannerProps) {
           </p>
         </div>
 
-        {status.kind === 'denied' ? (
+        {showFallback ? (
           <div className="scanner-actions">
             <button type="button" className="btn btn-secondary" onClick={handleCancel}>
               Cancel
             </button>
             <button type="button" className="btn btn-primary" onClick={handleRetry}>
-              Try Again
+              {status.kind === 'paused' ? 'Resume' : 'Try Again'}
             </button>
           </div>
         ) : (

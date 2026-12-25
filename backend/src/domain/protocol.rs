@@ -109,7 +109,10 @@ pub enum ServerMessage {
     RelayTurnWarning {
         remaining_ms: u64,
     },
-    RelayTurnEnded,
+    RelayTurnEnded {
+        #[serde(default)]
+        reason: String,
+    },
     SessionEnded {
         reason: String,
     },
@@ -156,6 +159,10 @@ pub struct InternalRenewRoomRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QueueRoomRequest {
     pub room_id: String,
+    #[serde(default)]
+    pub grant_id: Option<String>,
+    #[serde(default)]
+    pub request_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,6 +193,11 @@ pub enum RoomInternalNotice {
         remaining_ms: u64,
     },
     RelayTurnEnded {
+        grant_id: String,
+        #[serde(default)]
+        reason: String,
+    },
+    RelayTurnWarningCleared {
         grant_id: String,
     },
 }

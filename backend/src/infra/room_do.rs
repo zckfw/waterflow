@@ -12,8 +12,8 @@ use crate::domain::protocol::{
     MAX_SDP_BYTES, MAX_TEXT_MESSAGE_BYTES,
 };
 use crate::domain::room::{
-    DisconnectOutcome, PairVerifyResult, PeerRole, RateDecision, RoomError, RoomPhase, RoomState,
-    WsAttachment,
+    DirectActivateOutcome, DisconnectOutcome, PairVerifyResult, PeerRole, RateDecision, RoomError,
+    RoomPhase, RoomState, WsAttachment,
 };
 use crate::infra::env::{
     generate_pair_code, generate_token, now_ms, relay_queue_stub, room_config,
@@ -22,6 +22,7 @@ use crate::infra::http::{error_json, json_response, post_json_to_stub};
 use crate::infra::sockets::{self, SocketRateRegistry};
 
 const STORAGE_ROOM_KEY: &str = "room_state_v1";
+const MAX_PENDING_SOCKETS: usize = 6;
 const INTERNAL_QUEUE_URL_ENQUEUE: &str = "https://waterflow.internal/enqueue";
 const INTERNAL_QUEUE_URL_RELEASE: &str = "https://waterflow.internal/release";
 
@@ -145,7 +146,7 @@ impl DurableObject for RoomObject {
         }
 
         if outcome.release_relay {
-            let _ = self.release_relay_slot(&room.room_id).await;
+            let _ = self.release_relay_slot(&room.room_id, None, None).await;
         }
 
         if outcome.destroy_room {
@@ -195,6 +196,8 @@ impl RoomObject {
             return error_json("room_not_found", "room expired", 410);
         };
         let now = now_ms();
+        let old_grant_id = room.relay_grant_id.clone();
+        let old_req_id = room.pending_relay_req_id.clone();
         let (old_controller, had_relay) = match room.renew_invite(
             &payload.host_secret,
             payload.new_invite_secret,
@@ -220,7 +223,13 @@ impl RoomObject {
             sockets::close_conn(&self.state, &conn_id, 4000, "renewed");
         }
         if had_relay {
-            let _ = self.release_relay_slot(&room.room_id).await;
+            let _ = self
+                .release_relay_slot(
+                    &room.room_id,
+                    old_grant_id.as_deref(),
+                    old_req_id.as_deref(),
+                )
+                .await;
         }
         self.reschedule_alarm(&room, now).await?;
         json_response(&serde_json::json!({ "ok": true }), 200)
@@ -239,6 +248,16 @@ impl RoomObject {
         let Some(room) = self.load_room().await? else {
             return error_json("room_not_found", "room not found", 404);
         };
+
+        let pending_count = self
+            .state
+            .get_websockets()
+            .into_iter()
+            .filter(|ws| sockets::read_attachment(ws).is_none_or(|att| !att.authenticated))
+            .count();
+        if pending_count >= MAX_PENDING_SOCKETS {
+            return error_json("too_many_pending", "too many pending connections", 429);
+        }
 
         let now = now_ms();
         let conn_id = generate_token(12)?;
@@ -593,15 +612,20 @@ impl RoomObject {
                 }
             }
             Err(RoomError::ConfirmExpired) => {
+                let (host_conn, controller_conn, had_relay) = room.end_session(now);
                 self.save_room(room).await?;
                 self.reschedule_alarm(room, now).await?;
-                self.broadcast_pair(
-                    room,
-                    &ServerMessage::PairRejected {
-                        reason: "expired".to_string(),
-                    },
-                );
-                if let Some(cc) = room.active_controller_conn.as_deref() {
+                if had_relay {
+                    let _ = self.release_relay_slot(&room.room_id, None, None).await;
+                }
+                let rejected = ServerMessage::PairRejected {
+                    reason: "expired".to_string(),
+                };
+                if let Some(hc) = host_conn.as_deref() {
+                    sockets::send_json_to(&self.state, hc, &rejected);
+                }
+                if let Some(cc) = controller_conn.as_deref() {
+                    sockets::send_json_to(&self.state, cc, &rejected);
                     sockets::close_conn(&self.state, cc, 4002, "confirm expired");
                 }
             }
@@ -654,15 +678,20 @@ impl RoomObject {
                 );
             }
             Err(RoomError::ConfirmExpired) => {
+                let (host_conn, controller_conn, had_relay) = room.end_session(now);
                 self.save_room(room).await?;
                 self.reschedule_alarm(room, now).await?;
-                self.broadcast_pair(
-                    room,
-                    &ServerMessage::PairRejected {
-                        reason: "expired".to_string(),
-                    },
-                );
-                if let Some(cc) = room.active_controller_conn.as_deref() {
+                if had_relay {
+                    let _ = self.release_relay_slot(&room.room_id, None, None).await;
+                }
+                let rejected = ServerMessage::PairRejected {
+                    reason: "expired".to_string(),
+                };
+                if let Some(hc) = host_conn.as_deref() {
+                    sockets::send_json_to(&self.state, hc, &rejected);
+                }
+                if let Some(cc) = controller_conn.as_deref() {
+                    sockets::send_json_to(&self.state, cc, &rejected);
                     sockets::close_conn(&self.state, cc, 4002, "confirm expired");
                 }
             }
@@ -780,13 +809,26 @@ impl RoomObject {
             return Ok(());
         }
 
-        // Nunca aloca vaga de retransmissão se um dos participantes já estiver offline.
+        // Durante a tolerância de 8 s no direto, aguarda reconexão do par em vez de encerrar.
         if !self.both_peers_online(room) {
+            if room.peer_offline_since_ms.is_some()
+                && (room.active_host_conn.is_some() || room.active_controller_conn.is_some())
+            {
+                return Ok(());
+            }
+            let old_grant_id = room.relay_grant_id.clone();
+            let old_req_id = room.pending_relay_req_id.clone();
             let (host_conn, controller_conn, had_relay) = room.end_session(now);
             self.save_room(room).await?;
             self.reschedule_alarm(room, now).await?;
             if had_relay {
-                let _ = self.release_relay_slot(&room.room_id).await;
+                let _ = self
+                    .release_relay_slot(
+                        &room.room_id,
+                        old_grant_id.as_deref(),
+                        old_req_id.as_deref(),
+                    )
+                    .await;
             }
             let ended = ServerMessage::SessionEnded {
                 reason: "peer_offline".to_string(),
@@ -812,13 +854,66 @@ impl RoomObject {
             return Ok(());
         }
 
-        match self.enqueue_relay_slot(&room.room_id).await {
+        // Persiste a intenção com request_id antes do RPC externo e revalida na volta.
+        let room_id = room.room_id.clone();
+        let saved_session_seq = room.session_seq;
+        let request_id = match room.pending_relay_req_id.clone() {
+            Some(existing) => existing,
+            None => {
+                let generated = generate_token(8)?;
+                room.pending_relay_req_id = Some(generated.clone());
+                room.last_activity_ms = now;
+                self.save_room(room).await?;
+                generated
+            }
+        };
+
+        let enqueue_res = self.enqueue_relay_slot(&room_id, &request_id).await;
+
+        let Some(mut fresh) = self.load_room().await? else {
+            if let Ok(QueueEnqueueResponse::Granted { grant_id, .. }) = enqueue_res {
+                let _ = self
+                    .release_relay_slot(&room_id, Some(&grant_id), Some(&request_id))
+                    .await;
+            } else if matches!(enqueue_res, Ok(QueueEnqueueResponse::Queued { .. })) {
+                let _ = self
+                    .release_relay_slot(&room_id, None, Some(&request_id))
+                    .await;
+            }
+            return Ok(());
+        };
+
+        let still_valid = fresh.phase == RoomPhase::Paired
+            && fresh.session_seq == saved_session_seq
+            && fresh.pending_relay_req_id.as_deref() == Some(request_id.as_str())
+            && self.both_peers_online(&fresh);
+
+        if !still_valid {
+            match enqueue_res {
+                Ok(QueueEnqueueResponse::Granted { grant_id, .. }) => {
+                    let _ = self
+                        .release_relay_slot(&room_id, Some(&grant_id), Some(&request_id))
+                        .await;
+                }
+                Ok(QueueEnqueueResponse::Queued { .. }) => {
+                    let _ = self
+                        .release_relay_slot(&room_id, None, Some(&request_id))
+                        .await;
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
+
+        let after_now = now_ms();
+        match enqueue_res {
             Ok(QueueEnqueueResponse::Granted { grant_id, .. }) => {
-                if let Ok(route_gen) = room.activate_relay(grant_id, now) {
+                if let Ok(route_gen) = fresh.activate_relay(grant_id, after_now) {
                     self.rates.reset_sequences();
-                    self.save_room(room).await?;
+                    self.save_room(&fresh).await?;
+                    self.reschedule_alarm(&fresh, after_now).await?;
                     self.broadcast_pair(
-                        room,
+                        &fresh,
                         &ServerMessage::RouteChange {
                             route: RouteMode::Relay,
                             route_gen,
@@ -827,17 +922,22 @@ impl RoomObject {
                 }
             }
             Ok(QueueEnqueueResponse::Queued { position }) => {
-                room.relay_queued = true;
-                room.last_activity_ms = now;
-                self.save_room(room).await?;
-                self.broadcast_pair(room, &ServerMessage::RelayQueued { position });
+                fresh.relay_queued = true;
+                fresh.last_activity_ms = after_now;
+                self.save_room(&fresh).await?;
+                self.broadcast_pair(&fresh, &ServerMessage::RelayQueued { position });
             }
             Ok(QueueEnqueueResponse::Full) => {
-                self.broadcast_pair(room, &ServerMessage::RelayFull);
+                fresh.pending_relay_req_id = None;
+                fresh.last_activity_ms = after_now;
+                self.save_room(&fresh).await?;
+                self.broadcast_pair(&fresh, &ServerMessage::RelayFull);
             }
             Err(_) => {
+                fresh.pending_relay_req_id = None;
+                self.save_room(&fresh).await?;
                 self.broadcast_pair(
-                    room,
+                    &fresh,
                     &ServerMessage::Error {
                         code: "relay_unavailable".to_string(),
                         message: "relay queue unavailable".to_string(),
@@ -852,46 +952,63 @@ impl RoomObject {
         if room.phase != RoomPhase::Paired {
             return Ok(());
         }
-        let had_relay = room.relay_grant_id.take().is_some() || room.relay_queued;
-        room.relay_queued = false;
-        if room.route == RouteMode::Relay {
-            room.route = RouteMode::None;
-        }
-        room.last_activity_ms = now;
+        let old_grant_id = room.relay_grant_id.clone();
+        let old_req_id = room.pending_relay_req_id.clone();
+        // Sair da fila encerra explicitamente a sessão nos dois clientes.
+        let (host_conn, controller_conn, had_relay) = room.end_session(now);
         self.save_room(room).await?;
+        self.reschedule_alarm(room, now).await?;
         if had_relay {
-            let _ = self.release_relay_slot(&room.room_id).await;
+            let _ = self
+                .release_relay_slot(
+                    &room.room_id,
+                    old_grant_id.as_deref(),
+                    old_req_id.as_deref(),
+                )
+                .await;
         }
-        if room.route == RouteMode::None {
-            let (host_conn, controller_conn, _) = room.end_session(now);
-            self.save_room(room).await?;
-            let ended = ServerMessage::SessionEnded {
-                reason: "left_queue".to_string(),
-            };
-            if let Some(hc) = host_conn.as_deref() {
-                sockets::send_json_to(&self.state, hc, &ended);
-            }
-            if let Some(cc) = controller_conn.as_deref() {
-                sockets::send_json_to(&self.state, cc, &ended);
-                sockets::close_conn(&self.state, cc, 1000, "left queue");
-            }
+        let ended = ServerMessage::SessionEnded {
+            reason: "left_queue".to_string(),
+        };
+        if let Some(hc) = host_conn.as_deref() {
+            sockets::send_json_to(&self.state, hc, &ended);
+        }
+        if let Some(cc) = controller_conn.as_deref() {
+            sockets::send_json_to(&self.state, cc, &ended);
+            sockets::close_conn(&self.state, cc, 1000, "left queue");
         }
         Ok(())
     }
 
     async fn handle_direct_ready(&self, room: &mut RoomState, now: u64) -> Result<()> {
-        if let Ok((route_gen, had_relay)) = room.activate_direct(now) {
-            self.save_room(room).await?;
-            if had_relay {
-                let _ = self.release_relay_slot(&room.room_id).await;
+        match room.activate_direct(now) {
+            Ok(DirectActivateOutcome::IgnoredRelayCommitted) => {}
+            Ok(DirectActivateOutcome::Activated {
+                route_gen,
+                had_relay,
+                route_changed,
+                cancelled_request_id,
+            }) => {
+                if !route_changed && !had_relay {
+                    return Ok(());
+                }
+                self.save_room(room).await?;
+                self.reschedule_alarm(room, now).await?;
+                if had_relay {
+                    let _ = self
+                        .release_relay_slot(&room.room_id, None, cancelled_request_id.as_deref())
+                        .await;
+                }
+                // Sempre confirma saída da fila mesmo quando a rota já era direta.
+                self.broadcast_pair(
+                    room,
+                    &ServerMessage::RouteChange {
+                        route: RouteMode::Direct,
+                        route_gen,
+                    },
+                );
             }
-            self.broadcast_pair(
-                room,
-                &ServerMessage::RouteChange {
-                    route: RouteMode::Direct,
-                    route_gen,
-                },
-            );
+            Err(_) => {}
         }
         Ok(())
     }
@@ -903,11 +1020,19 @@ impl RoomObject {
         room: &mut RoomState,
         now: u64,
     ) -> Result<()> {
+        let old_grant_id = room.relay_grant_id.clone();
+        let old_req_id = room.pending_relay_req_id.clone();
         let (host_conn, controller_conn, had_relay) = room.end_session(now);
         self.save_room(room).await?;
         self.reschedule_alarm(room, now).await?;
         if had_relay {
-            let _ = self.release_relay_slot(&room.room_id).await;
+            let _ = self
+                .release_relay_slot(
+                    &room.room_id,
+                    old_grant_id.as_deref(),
+                    old_req_id.as_deref(),
+                )
+                .await;
         }
         let ended = ServerMessage::SessionEnded {
             reason: "peer_disconnected".to_string(),
@@ -938,6 +1063,8 @@ impl RoomObject {
         };
 
         let now = now_ms();
+        let old_grant_id = room.relay_grant_id.clone();
+        let old_req_id = room.pending_relay_req_id.clone();
         match room.evaluate_disconnect(att.role, &att.conn_id, code, now) {
             DisconnectOutcome::Ignore => return Ok(()),
             DisconnectOutcome::PreserveDirectSession => {
@@ -953,7 +1080,13 @@ impl RoomObject {
             } => {
                 self.save_room(&room).await?;
                 if release_relay {
-                    let _ = self.release_relay_slot(&room.room_id).await;
+                    let _ = self
+                        .release_relay_slot(
+                            &room.room_id,
+                            old_grant_id.as_deref(),
+                            old_req_id.as_deref(),
+                        )
+                        .await;
                 }
                 let notice = if pair_rejected {
                     ServerMessage::PairRejected {
@@ -988,11 +1121,17 @@ impl RoomObject {
 
         match notice {
             RoomInternalNotice::RelayGranted { grant_id, .. } => {
+                if room.phase == RoomPhase::Paired
+                    && room.relay_grant_id.as_deref() == Some(grant_id.as_str())
+                {
+                    return Ok(true);
+                }
                 if room.phase != RoomPhase::Paired
                     || !room.relay_queued
                     || !self.both_peers_online(&room)
                 {
                     room.relay_queued = false;
+                    room.pending_relay_req_id = None;
                     self.save_room(&room).await?;
                     return Ok(false);
                 }
@@ -1002,6 +1141,7 @@ impl RoomObject {
                 };
                 self.rates.reset_sequences();
                 self.save_room(&room).await?;
+                self.reschedule_alarm(&room, now).await?;
                 self.broadcast_pair(
                     &room,
                     &ServerMessage::RouteChange {
@@ -1031,16 +1171,26 @@ impl RoomObject {
                 Ok(true)
             }
 
-            RoomInternalNotice::RelayTurnEnded { grant_id } => {
+            RoomInternalNotice::RelayTurnWarningCleared { grant_id } => {
+                if room.relay_grant_id.as_deref() != Some(grant_id.as_str()) {
+                    return Ok(false);
+                }
+                self.broadcast_pair(&room, &ServerMessage::RelayTurnWarning { remaining_ms: 0 });
+                Ok(true)
+            }
+
+            RoomInternalNotice::RelayTurnEnded { grant_id, reason } => {
                 if room.relay_grant_id.as_deref() != Some(grant_id.as_str()) {
                     return Ok(false);
                 }
                 room.relay_grant_id = None;
+                room.pending_relay_req_id = None;
                 room.route = RouteMode::None;
                 room.route_gen = room.route_gen.wrapping_add(1).max(1);
                 room.last_activity_ms = now;
                 self.save_room(&room).await?;
-                self.broadcast_pair(&room, &ServerMessage::RelayTurnEnded);
+                self.reschedule_alarm(&room, now).await?;
+                self.broadcast_pair(&room, &ServerMessage::RelayTurnEnded { reason });
                 Ok(true)
             }
         }
@@ -1058,26 +1208,39 @@ impl RoomObject {
         host_ok && ctrl_ok
     }
 
-    async fn enqueue_relay_slot(&self, room_id: &str) -> Result<QueueEnqueueResponse> {
+    async fn enqueue_relay_slot(
+        &self,
+        room_id: &str,
+        request_id: &str,
+    ) -> Result<QueueEnqueueResponse> {
         let stub = relay_queue_stub(&self.env)?;
         let mut resp = post_json_to_stub(
             &stub,
             INTERNAL_QUEUE_URL_ENQUEUE,
             &QueueRoomRequest {
                 room_id: room_id.to_string(),
+                grant_id: None,
+                request_id: Some(request_id.to_string()),
             },
         )
         .await?;
         resp.json().await
     }
 
-    async fn release_relay_slot(&self, room_id: &str) -> Result<()> {
+    async fn release_relay_slot(
+        &self,
+        room_id: &str,
+        grant_id: Option<&str>,
+        request_id: Option<&str>,
+    ) -> Result<()> {
         let stub = relay_queue_stub(&self.env)?;
         let _ = post_json_to_stub(
             &stub,
             INTERNAL_QUEUE_URL_RELEASE,
             &QueueRoomRequest {
                 room_id: room_id.to_string(),
+                grant_id: grant_id.map(str::to_string),
+                request_id: request_id.map(str::to_string),
             },
         )
         .await?;
@@ -1089,7 +1252,13 @@ impl RoomObject {
             return Ok(Some(cached));
         }
         let raw: Option<String> = self.state.storage().get(STORAGE_ROOM_KEY).await?;
-        let parsed = raw.and_then(|json| serde_json::from_str::<RoomState>(&json).ok());
+        let parsed = match raw {
+            None => None,
+            Some(json) => Some(
+                serde_json::from_str::<RoomState>(&json)
+                    .map_err(|_| worker::Error::RustError("corrupt room state".to_string()))?,
+            ),
+        };
         *self.cached_room.borrow_mut() = parsed.clone();
         Ok(parsed)
     }
@@ -1104,13 +1273,16 @@ impl RoomObject {
 
     async fn reschedule_alarm(&self, room: &RoomState, now: u64) -> Result<()> {
         let cfg = room_config(&self.env);
+        let open_count = self.state.get_websockets().len();
         let pending = sockets::pending_auth_deadlines(&self.state, cfg.ws_auth_ttl_ms);
-        if let Some(target_ms) = room.next_alarm_ms(&pending) {
+        if let Some(target_ms) = room.next_alarm_ms(&pending, open_count) {
             let delay_ms = target_ms.saturating_sub(now).max(100);
             self.state
                 .storage()
                 .set_alarm(Duration::from_millis(delay_ms))
                 .await?;
+        } else {
+            let _ = self.state.storage().delete_alarm().await;
         }
         Ok(())
     }

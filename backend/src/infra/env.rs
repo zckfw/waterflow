@@ -87,9 +87,15 @@ pub fn generate_token(num_bytes: usize) -> Result<String> {
 }
 
 pub fn generate_pair_code() -> Result<String> {
+    // Rejeição acima do maior múltiplo de 1_000_000 em u32 elimina viés de módulo.
+    const UNIFORM_LIMIT: u32 = 4_294_000_000;
     let mut bytes = [0u8; 4];
-    fill_random_bytes(&mut bytes)?;
-    Ok(format_pair_code(&bytes))
+    loop {
+        fill_random_bytes(&mut bytes)?;
+        if u32::from_le_bytes(bytes) < UNIFORM_LIMIT {
+            return Ok(format_pair_code(&bytes));
+        }
+    }
 }
 
 pub async fn check_rate_limit(env: &Env, binding: &str, key: &str) -> Result<bool> {

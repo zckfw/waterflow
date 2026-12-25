@@ -1,13 +1,20 @@
 # waterflow
 
-Controle a orientação de um celular 3D na tela do computador usando o iPhone.
+Controle a orientação de um objeto 3D na tela do computador ou tablet usando os sensores de movimento do iPhone.
 
-https://waterflow.zckfw.workers.dev
+**Produção:** [https://waterflow.zckfw.workers.dev](https://waterflow.zckfw.workers.dev)
 
 ## Como usar
 
-1. Abra [https://waterflow.zckfw.workers.dev](https://waterflow.zckfw.workers.dev) no computador e leia o QR com o iPhone.
-2. No iPhone, toque em **Allow** para liberar os sensores de movimento e digite o código de 6 dígitos exibido no computador.
-3. Incline o iPhone para controlar o celular 3D e use **Recalibrate** ou **Disconnect** quando quiser.
+1. Abra [https://waterflow.zckfw.workers.dev](https://waterflow.zckfw.workers.dev) no computador ou tablet e leia o QR Code com o iPhone.
+2. No iPhone, toque em **Allow** para liberar os sensores de movimento e digite o código de 6 dígitos exibido nos campos do computador ou tablet.
+3. Incline o iPhone para controlar a orientação em tempo real; use **Recalibrate** para recentralizar ou **Disconnect** para encerrar.
 
-Documentação técnica em [docs/plan.md](docs/plan.md) e [docs/protocol.md](docs/protocol.md).
+## Documentação
+
+A documentação técnica está organizada em [docs/](docs/README.md):
+
+- [Arquitetura](docs/architecture.md) — camadas Rust/React, Durable Objects, ciclo de vida e transporte WebRTC/WSS.
+- [Protocolo](docs/protocol.md) — endpoints HTTP, mensagens JSON de controle e pacote binário de 24 bytes.
+- [Segurança](docs/security.md) — modelo de ameaças, 2FA, rate limiting, cabeçalhos e privacidade de rede.
+- [Desenvolvimento e Operação](docs/development.md) — setup local, variáveis de configuração, testes e deploy.
