@@ -1,0 +1,80 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "waterflow",
+  "main": "build/index.js",
+  "compatibility_date": "2026-12-25",
+  "workers_dev": true,
+  "build": {
+    "command": "worker-build --release"
+  },
+  "assets": {
+    "directory": "./web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": [
+      "/api/*"
+    ]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "ROOMS",
+        "class_name": "RoomObject"
+      },
+      {
+        "name": "RELAY_QUEUE",
+        "class_name": "RelayQueueObject"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": [
+        "RoomObject",
+        "RelayQueueObject"
+      ]
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "ROOM_CREATE_LIMITER",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 5,
+        "period": 60
+      }
+    },
+    {
+      "name": "CONNECT_LIMITER",
+      "namespace_id": "1002",
+      "simple": {
+        "limit": 10,
+        "period": 60
+      }
+    },
+    {
+      "name": "RENEW_LIMITER",
+      "namespace_id": "1003",
+      "simple": {
+        "limit": 5,
+        "period": 60
+      }
+    }
+  ],
+  "vars": {
+    "MAX_ACTIVE_RELAYS": "5",
+    "MAX_WAITING_ROOMS": "20",
+    "RELAY_TURN_LIMIT_MS": "300000",
+    "RELAY_TURN_WARN_MS": "30000",
+    "INVITE_TTL_MS": "120000",
+    "PAIR_CONFIRM_TTL_MS": "45000",
+    "WS_AUTH_TTL_MS": "5000",
+    "RELAY_POSE_RATE_HZ": "20",
+    "RELAY_POSE_BURST": "15"
+  },
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 0.1
+  }
+}

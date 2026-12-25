@@ -1,0 +1,24 @@
+# Local Antigravity skills (never versioned)
+.agents/
+
+# Rust & Worker build outputs
+/target/
+/build/
+
+# Frontend dependencies & build outputs
+node_modules/
+web/node_modules/
+web/dist/
+
+# Wrangler & local state / caches
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+
+# Logs & OS artifacts
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db

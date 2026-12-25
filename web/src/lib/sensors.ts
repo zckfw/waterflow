@@ -1,0 +1,163 @@
+import type { Quaternion } from './protocol';
+import {
+  IDENTITY_QUAT,
+  computeRelativeQuaternion,
+  conjugateQuaternion,
+  readScreenAngle,
+  toCorrectedWorldQuaternion,
+} from './quaternion';
+
+interface DeviceOrientationConstructorWithPermission {
+  requestPermission?: () => Promise<'granted' | 'denied'>;
+}
+
+export type SensorPermissionResult =
+  | { ok: true }
+  | { ok: false; reason: 'unsupported' | 'denied' | 'error' };
+
+export type SensorStatus =
+  | { kind: 'ready' }
+  | { kind: 'no_events' }
+  | { kind: 'recalibrated_rotation' };
+
+const EVENT_WATCHDOG_MS = 2500;
+
+export class OrientationSensor {
+  private listening = false;
+  private screenAngle = readScreenAngle();
+  private neutralInv: Quaternion | null = null;
+  private lastWorld: Quaternion | null = null;
+  private receivedValidSample = false;
+  private watchdogId: number | null = null;
+  private onPose: ((q: Quaternion) => void) | null = null;
+  private onStatus: ((status: SensorStatus) => void) | null = null;
+
+  /**
+   * Must be invoked directly inside a user gesture handler before awaiting network calls.
+   */
+  async requestPermissionFromGesture(): Promise<SensorPermissionResult> {
+    if (typeof window === 'undefined' || typeof window.DeviceOrientationEvent === 'undefined') {
+      return { ok: false, reason: 'unsupported' };
+    }
+
+    const ctor = window.DeviceOrientationEvent as unknown as DeviceOrientationConstructorWithPermission;
+    if (typeof ctor.requestPermission !== 'function') {
+      return { ok: true };
+    }
+
+    try {
+      const outcome = await ctor.requestPermission();
+      if (outcome === 'granted') {
+        return { ok: true };
+      }
+      return { ok: false, reason: 'denied' };
+    } catch {
+      return { ok: false, reason: 'error' };
+    }
+  }
+
+  start(onPose: (q: Quaternion) => void, onStatus: (status: SensorStatus) => void): void {
+    this.stop();
+    this.onPose = onPose;
+    this.onStatus = onStatus;
+    this.screenAngle = readScreenAngle();
+    this.neutralInv = null;
+    this.lastWorld = null;
+    this.receivedValidSample = false;
+    this.listening = true;
+
+    window.addEventListener('deviceorientation', this.handleDeviceOrientation, false);
+    if (window.screen?.orientation) {
+      window.screen.orientation.addEventListener('change', this.handleScreenOrientationChange);
+    } else {
+      window.addEventListener('orientationchange', this.handleScreenOrientationChange);
+    }
+
+    this.watchdogId = window.setTimeout(this.handleWatchdogTimeout, EVENT_WATCHDOG_MS);
+  }
+
+  recalibrate(): void {
+    if (this.lastWorld) {
+      this.neutralInv = conjugateQuaternion(this.lastWorld);
+      this.onPose?.(IDENTITY_QUAT);
+    } else {
+      this.neutralInv = null;
+    }
+  }
+
+  stop(): void {
+    if (this.watchdogId !== null) {
+      window.clearTimeout(this.watchdogId);
+      this.watchdogId = null;
+    }
+    if (this.listening) {
+      window.removeEventListener('deviceorientation', this.handleDeviceOrientation, false);
+      if (window.screen?.orientation) {
+        window.screen.orientation.removeEventListener('change', this.handleScreenOrientationChange);
+      } else {
+        window.removeEventListener('orientationchange', this.handleScreenOrientationChange);
+      }
+      this.listening = false;
+    }
+    this.onPose = null;
+    this.onStatus = null;
+    this.neutralInv = null;
+    this.lastWorld = null;
+    this.receivedValidSample = false;
+  }
+
+  private readonly handleWatchdogTimeout = (): void => {
+    this.watchdogId = null;
+    if (!this.receivedValidSample && this.listening) {
+      this.onStatus?.({ kind: 'no_events' });
+    }
+  };
+
+  private readonly handleScreenOrientationChange = (): void => {
+    const nextAngle = readScreenAngle();
+    if (nextAngle === this.screenAngle) {
+      return;
+    }
+    this.screenAngle = nextAngle;
+    this.neutralInv = null;
+    this.onStatus?.({ kind: 'recalibrated_rotation' });
+  };
+
+  private readonly handleDeviceOrientation = (event: DeviceOrientationEvent): void => {
+    if (!this.listening) {
+      return;
+    }
+    const { alpha, beta, gamma } = event;
+    if (
+      typeof alpha !== 'number' ||
+      typeof beta !== 'number' ||
+      typeof gamma !== 'number' ||
+      !Number.isFinite(alpha) ||
+      !Number.isFinite(beta) ||
+      !Number.isFinite(gamma)
+    ) {
+      return;
+    }
+
+    const world = toCorrectedWorldQuaternion(alpha, beta, gamma, this.screenAngle);
+    this.lastWorld = world;
+
+    if (!this.receivedValidSample) {
+      this.receivedValidSample = true;
+      if (this.watchdogId !== null) {
+        window.clearTimeout(this.watchdogId);
+        this.watchdogId = null;
+      }
+      this.onStatus?.({ kind: 'ready' });
+    }
+
+    if (!this.neutralInv) {
+      this.neutralInv = conjugateQuaternion(world);
+      this.onPose?.(IDENTITY_QUAT);
+      return;
+    }
+
+    const relative = computeRelativeQuaternion(this.neutralInv, world);
+    this.onPose?.(relative);
+  };
+}
