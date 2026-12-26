@@ -11,8 +11,3 @@ Jogo web inspirado em Fruit Ninja onde o corte na tela do computador ou tablet �
 ## Documentação
 
 Os detalhes técnicos ficam em [docs/](docs/README.md):
-
-- [Arquitetura](docs/architecture.md): estrutura em Rust/React, Durable Objects, mapeamento do giroscópio e transporte WebRTC/WSS.
-- [Protocolo](docs/protocol.md): rotas HTTP, mensagens WebSocket, gatilho de corte e pacote binário de 24 bytes.
-- [Segurança](docs/security.md): pareamento por código, limites de requisição, cabeçalhos e privacidade de rede.
-- [Desenvolvimento e Operação](docs/development.md): ambiente local, variáveis de configuração, testes e deploy.
